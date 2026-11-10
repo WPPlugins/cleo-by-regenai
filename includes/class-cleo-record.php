@@ -20,11 +20,12 @@ class Cleo_Record {
 	const MAX_HOST = 255;
 
 	/**
-	 * Paths never reported, even if the server does not send config.
+	 * Paths never reported, whatever the server sends.
 	 *
-	 * The authoritative list arrives from /c/provision so it can be corrected
-	 * without shipping a plugin update to every client — which we cannot force
-	 * anyone to install. This is the floor that applies before the first poll.
+	 * /c/provision can add paths to this list without a plugin update, but it
+	 * can never remove one: the readme promises these never leave the site, and
+	 * a promise the server could withdraw would not be one. See
+	 * Cleo_Config::exclude_paths().
 	 */
 	public static function default_excludes() {
 		return array(
@@ -123,20 +124,34 @@ class Cleo_Record {
 
 	/** Strip the query string and normalise. */
 	public static function path_of( $uri ) {
-		$uri = (string) $uri;
-		$cut = strpos( $uri, '?' );
-		if ( false !== $cut ) {
-			$uri = substr( $uri, 0, $cut );
-		}
-		$cut = strpos( $uri, '#' );
-		if ( false !== $cut ) {
-			$uri = substr( $uri, 0, $cut );
-		}
-		$uri = trim( $uri );
-		if ( '' === $uri ) {
+		return self::without_query( $uri );
+	}
+
+	/**
+	 * The Referer with its query string and fragment removed, or null if none.
+	 *
+	 * Stripped for the same reason as the path: a referring URL's query can
+	 * carry a search term, a session token or an email address from the page
+	 * the visitor came from, and none of that is needed to tell where they
+	 * came from.
+	 */
+	public static function referer_of( $referer ) {
+		$referer = self::without_query( $referer );
+		return '' === $referer ? null : $referer;
+	}
+
+	/**
+	 * Everything before the first ? or #, trimmed and capped; '' when nothing
+	 * is left. The explicit '' return matters on PHP 7.4, where substr() of an
+	 * empty string is false rather than ''.
+	 */
+	private static function without_query( $value ) {
+		$value = (string) $value;
+		$value = trim( substr( $value, 0, strcspn( $value, '?#' ) ) );
+		if ( '' === $value ) {
 			return '';
 		}
-		return substr( $uri, 0, self::MAX_PATH );
+		return substr( $value, 0, self::MAX_PATH );
 	}
 
 	/**
@@ -194,10 +209,14 @@ class Cleo_Record {
 			if ( empty( $server[ $key ] ) ) {
 				continue;
 			}
-			$parts = explode( ',', (string) $server[ $key ] );
-			$first = self::valid_ip( $parts[0] );
-			if ( '' !== $first ) {
-				return $first;
+			// The first hop that parses: a malformed client-supplied hop must
+			// not hide the address a proxy appended, or the hit stops counting
+			// as proxied and a range miss reads as forgery.
+			foreach ( explode( ',', (string) $server[ $key ] ) as $part ) {
+				$ip = self::valid_ip( $part );
+				if ( '' !== $ip ) {
+					return $ip;
+				}
 			}
 		}
 		return '';
@@ -246,7 +265,7 @@ class Cleo_Record {
 			'ip'          => self::client_ip( $server ),
 			'ip_claim'    => self::client_ip_claim( $server ),
 			'user_agent'  => substr( (string) ( isset( $server['HTTP_USER_AGENT'] ) ? $server['HTTP_USER_AGENT'] : '' ), 0, self::MAX_UA ),
-			'referer'     => isset( $server['HTTP_REFERER'] ) ? substr( (string) $server['HTTP_REFERER'], 0, self::MAX_PATH ) : null,
+			'referer'     => isset( $server['HTTP_REFERER'] ) ? self::referer_of( $server['HTTP_REFERER'] ) : null,
 			'duration_ms' => (int) round( max( 0, (float) $elapsed ) * 1000 ),
 		);
 	}

@@ -16,6 +16,11 @@
  * transient error would silently stop capture on a working site, which is a far
  * worse failure than running one day on slightly stale settings.
  *
+ * The server never has the last word on what runs in a visitor's browser. The
+ * site admin's three switches on the settings screen (visitor tag, form
+ * capture, Leadpipe) are local options the server cannot change, and each one
+ * only ever narrows what the server allows. See tag_src().
+ *
  * @package Cleo
  */
 
@@ -28,16 +33,79 @@ class Cleo_Config {
 	const OPTION_CONFIG  = 'cleo_config';
 	const OPTION_FETCHED = 'cleo_config_fetched_at';
 
+	// The site admin's switches, one array of 1/0 keyed visitor_tag,
+	// form_capture and leadpipe. One option, autoloaded once saved, because the
+	// tag reads it on every front-end page view. A key not yet saved reads as
+	// its default.
+	const OPTION_SWITCHES = 'cleo_switches';
+
 	const DEFAULT_BASE  = 'https://collect.regenai.digital';
 	const DEFAULT_POLL  = 86400;
 	const DEFAULT_BATCH = 1000;
 
+	/** The only path the CLEO visitor tag is served from, on any host. */
+	const TAG_PATH = '/c/v1.js';
+
+	/**
+	 * CLEO's own domains. The tag may load from one of these or a subdomain of
+	 * one, and otherwise only from a subdomain of the site itself.
+	 */
+	const TAG_DOMAINS = array( 'regenai.digital', 'regencleo.ai' );
+
 	private $store;
 	private $http;
+
+	/** Builds the X-Cleo-Llms-State value for each check-in, or null. */
+	private $state_header_provider = null;
 
 	public function __construct( $store, callable $http ) {
 		$this->store = $store;
 		$this->http  = $http;
+	}
+
+	public function set_state_header_provider( callable $provider ) {
+		$this->state_header_provider = $provider;
+	}
+
+	/**
+	 * What CLEO publishes as llms.txt for this site: hashes and sizes only,
+	 * never the text.
+	 *
+	 * @return array|null|false The descriptor; null when CLEO says nothing is
+	 *                          published (clear the copy); false when the field
+	 *                          is missing or malformed (keep the copy as it is:
+	 *                          the collector omits it when it cannot read it,
+	 *                          and an older cached config never had it).
+	 */
+	public function llms_descriptor() {
+		$config = $this->cached();
+		if ( ! is_array( $config ) || ! array_key_exists( 'llms', $config ) ) {
+			return false;
+		}
+		$llms = $config['llms'];
+		if ( null === $llms ) {
+			return null;
+		}
+		return Cleo_Llms::valid_descriptor( $llms ) ? array(
+			'txt'  => $llms['txt'],
+			'full' => isset( $llms['full'] ) ? $llms['full'] : null,
+		) : false;
+	}
+
+	/**
+	 * The llms.txt state header, if one can be built. A failure here must not
+	 * stop the check-in, which also carries the visitor tag.
+	 */
+	private function llms_state_headers() {
+		if ( null === $this->state_header_provider ) {
+			return array();
+		}
+		try {
+			$value = call_user_func( $this->state_header_provider );
+		} catch ( \Throwable $e ) {
+			return array();
+		}
+		return is_string( $value ) && '' !== $value ? array( 'X-Cleo-Llms-State' => $value ) : array();
 	}
 
 	public function secret_key() {
@@ -113,12 +181,25 @@ class Cleo_Config {
 		return max( 0.0, min( 1.0, $value ) );
 	}
 
+	/**
+	 * The built-in exclusions plus whatever the server adds.
+	 *
+	 * Merged rather than replaced, so the server can widen the list but never
+	 * narrow it: /wp-admin, /wp-login.php and the rest stay excluded even if a
+	 * provisioning response leaves them out.
+	 */
 	public function exclude_paths() {
 		$config = $this->cached();
-		$paths  = isset( $config['bot_tracking']['exclude_paths'] )
+		$extra  = isset( $config['bot_tracking']['exclude_paths'] )
 			? (array) $config['bot_tracking']['exclude_paths']
 			: array();
-		return empty( $paths ) ? Cleo_Record::default_excludes() : $paths;
+		$paths  = Cleo_Record::default_excludes();
+		foreach ( $extra as $path ) {
+			if ( is_string( $path ) && 0 === strpos( $path, '/' ) && ! in_array( $path, $paths, true ) ) {
+				$paths[] = $path;
+			}
+		}
+		return $paths;
 	}
 
 	public function cache_exclusion_enabled() {
@@ -150,8 +231,16 @@ class Cleo_Config {
 	 *
 	 * Only https is accepted: the snippet loads on pages we do not control, and
 	 * an http src would be a mixed-content warning on a secure site.
+	 *
+	 * And only the CLEO tag: the path must be /c/v1.js, on a CLEO domain or a
+	 * subdomain of this site (the client's own custom domain, for example
+	 * go.example.com). So even a tampered response cannot point visitors at a
+	 * script on anybody else's server.
+	 *
+	 * @param string|null $site_host This site's host; read from home_url() when
+	 *                               null, and injectable for the tests.
 	 */
-	public function snippet_src() {
+	public function snippet_src( $site_host = null ) {
 		$snippet = $this->snippet();
 		if ( '' === $snippet ) {
 			return '';
@@ -160,11 +249,167 @@ class Cleo_Config {
 			return '';
 		}
 
-		$url = esc_url_raw( trim( $matches[1] ) );
-		if ( '' === $url || 0 !== stripos( $url, 'https://' ) ) {
+		// Plain URL characters only (RFC 3986), and esc_url_raw() must hand the
+		// URL back unchanged. WordPress rewrites or drops backslashes, whitespace,
+		// control and non-ASCII bytes, and PHP's parser and a browser can read
+		// such a URL as different hosts, so the string checked below has to be
+		// byte for byte the string WordPress enqueues.
+		$raw = trim( $matches[1] );
+		if ( preg_match( '/[^A-Za-z0-9\-._~:\/?#\[\]@!$&\'()*+,;=%]/', $raw ) ) {
+			return '';
+		}
+		$url = esc_url_raw( $raw );
+		if ( '' === $url || $raw !== $url || 0 !== stripos( $url, 'https://' ) ) {
+			return '';
+		}
+
+		$parts = wp_parse_url( $url );
+		if ( ! is_array( $parts ) || isset( $parts['port'] ) || isset( $parts['user'] ) || isset( $parts['fragment'] )
+			|| ! isset( $parts['path'] ) || self::TAG_PATH !== $parts['path'] ) {
+			return '';
+		}
+		if ( null === $site_host ) {
+			$site_host = (string) wp_parse_url( home_url(), PHP_URL_HOST );
+		}
+		if ( ! self::tag_host_allowed( isset( $parts['host'] ) ? $parts['host'] : '', $site_host ) ) {
 			return '';
 		}
 		return $url;
+	}
+
+	/**
+	 * May the visitor tag load from $host on the site at $site_host?
+	 *
+	 * A CLEO domain or anything beneath one, or a strict subdomain of the site
+	 * with any leading www. removed, so www.example.com accepts go.example.com.
+	 * Matched on a dot boundary, so notregenai.digital is not regenai.digital.
+	 */
+	public static function tag_host_allowed( $host, $site_host ) {
+		$host = strtolower( rtrim( (string) $host, '.' ) );
+		// Letters, digits, dots and hyphens only (punycode included). Anything
+		// else, a percent-escape above all, is a host PHP and a browser can
+		// read differently.
+		if ( '' === $host || ! preg_match( '/^[a-z0-9.-]+$/', $host ) ) {
+			return false;
+		}
+		foreach ( self::TAG_DOMAINS as $domain ) {
+			if ( $host === $domain || self::ends_with( $host, '.' . $domain ) ) {
+				return true;
+			}
+		}
+		$site = strtolower( rtrim( (string) $site_host, '.' ) );
+		if ( 0 === strpos( $site, 'www.' ) ) {
+			$site = substr( $site, 4 );
+		}
+		return '' !== $site && false !== strpos( $site, '.' ) && self::ends_with( $host, '.' . $site );
+	}
+
+	private static function ends_with( $haystack, $needle ) {
+		$length = strlen( $needle );
+		return strlen( $haystack ) > $length && substr( $haystack, -$length ) === $needle;
+	}
+
+	// --- the site admin's switches -------------------------------------------
+
+	/** Load the CLEO visitor tag at all. On unless the admin turned it off. */
+	public function visitor_tag_on() {
+		return $this->local_switch( 'visitor_tag', 1 );
+	}
+
+	/** Let the tag capture the site's own forms. On unless turned off. */
+	public function form_capture_on() {
+		return $this->local_switch( 'form_capture', 1 );
+	}
+
+	/** Let the tag load Leadpipe. OFF until the admin turns it on. */
+	public function leadpipe_on() {
+		return $this->local_switch( 'leadpipe', 0 );
+	}
+
+	private function local_switch( $name, $default ) {
+		$switches = $this->store->get( self::OPTION_SWITCHES, array() );
+		return is_array( $switches ) && isset( $switches[ $name ] )
+			? (bool) (int) $switches[ $name ]
+			: (bool) $default;
+	}
+
+	/**
+	 * What the CLEO account has switched on for this site, as last reported:
+	 * true, false, or null when the server has not said (an older server, or no
+	 * successful poll yet). Shown on the settings screen and nowhere else; the
+	 * tag asks the server again on every page view.
+	 *
+	 * @param string $feature 'form_capture' or 'lead_profile'.
+	 */
+	public function account_has( $feature ) {
+		$config = $this->cached();
+		if ( ! isset( $config['leads'] ) || ! is_array( $config['leads'] ) || ! isset( $config['leads'][ $feature ] ) ) {
+			return null;
+		}
+		return (bool) $config['leads'][ $feature ];
+	}
+
+	/**
+	 * What the settings screen says about one of the three switches.
+	 *
+	 * 'off_here'       the admin switched it off on this site
+	 * 'not_in_account' visitor tag only: the CLEO account has no tag for this site
+	 * 'blocked'        visitor tag only: the address CLEO sent is not allowed
+	 * 'needs_tag'      form capture or Leadpipe while the tag is not loading
+	 * 'off_in_account' allowed here, not active for this site in the CLEO account
+	 * 'unknown'        allowed here, and the server has not said yet
+	 * 'on'             running
+	 *
+	 * @param string      $feature   'visitor_tag', 'form_capture' or 'lead_profile'.
+	 * @param string|null $site_host See snippet_src().
+	 */
+	public function switch_status( $feature, $site_host = null ) {
+		if ( 'visitor_tag' === $feature ) {
+			if ( ! $this->visitor_tag_on() ) {
+				return 'off_here';
+			}
+			if ( '' === $this->snippet() ) {
+				return 'not_in_account';
+			}
+			return '' === $this->snippet_src( $site_host ) ? 'blocked' : 'on';
+		}
+
+		$local = 'form_capture' === $feature ? $this->form_capture_on() : $this->leadpipe_on();
+		if ( ! $local ) {
+			return 'off_here';
+		}
+		if ( '' === $this->tag_src( $site_host ) ) {
+			return 'needs_tag';
+		}
+		$account = $this->account_has( $feature );
+		if ( null === $account ) {
+			return 'unknown';
+		}
+		return $account ? 'on' : 'off_in_account';
+	}
+
+	/**
+	 * The script URL to enqueue, or '' for no tag at all.
+	 *
+	 * The admin's form-capture and Leadpipe switches travel on the URL as fc and
+	 * lp, which the tag reads from its own src: 0 means never, whatever the
+	 * server says; 1 leaves the decision to the CLEO account. Both are always
+	 * written, so Leadpipe stays off on a plugin-installed tag unless the admin
+	 * said yes here.
+	 *
+	 * @param string|null $site_host See snippet_src().
+	 */
+	public function tag_src( $site_host = null ) {
+		if ( ! $this->visitor_tag_on() ) {
+			return '';
+		}
+		$src = $this->snippet_src( $site_host );
+		if ( '' === $src ) {
+			return '';
+		}
+		$separator = false === strpos( $src, '?' ) ? '?' : '&';
+		return $src . $separator . 'fc=' . ( $this->form_capture_on() ? '1' : '0' )
+			. '&lp=' . ( $this->leadpipe_on() ? '1' : '0' );
 	}
 
 	public function poll_after() {
@@ -172,6 +417,12 @@ class Cleo_Config {
 		$value  = isset( $config['poll_after_seconds'] )
 			? (int) $config['poll_after_seconds']
 			: self::DEFAULT_POLL;
+		// While llms.txt serving is on, check in at least every 15 minutes, as the
+		// settings screen and readme promise, whatever an older server says.
+		$switches = Cleo_Capabilities::read_switches( $this->store );
+		if ( ! empty( $switches[ Cleo_Llms::FEATURE ] ) ) {
+			$value = min( $value, Cleo_Llms::RETRY_AFTER );
+		}
 		// Floor of 5 minutes so a bad server value cannot turn every page load
 		// into a provisioning request.
 		return max( 300, $value );
@@ -242,7 +493,8 @@ class Cleo_Config {
 					'blocking' => true,
 					'headers'  => array_merge(
 						array( 'X-Cleo-Key' => $this->secret_key() ),
-						$this->coverage_headers()
+						$this->coverage_headers(),
+						$this->llms_state_headers()
 					),
 				)
 			);

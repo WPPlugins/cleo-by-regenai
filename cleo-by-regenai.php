@@ -4,7 +4,7 @@
  * Description:  Installs the Cleo visitor tag and reports AI crawler activity
  *               (ChatGPT, Claude, Perplexity, Gemini) back to your Cleo GEO
  *               dashboard. One key, no code changes.
- * Version:      1.1.0
+ * Version:      1.4.0
  * Requires at least: 6.0
  * Requires PHP: 7.4
  * Author:       Regenerative AI
@@ -29,23 +29,39 @@
  *   3. The local queue is bounded. A cleo outage must never grow the client's
  *      database without limit.
  *   4. The circuit breaker means a cleo outage is invisible to their visitors.
- *   5. cleo can switch this plugin off remotely, and the kill directive rides on
- *      the flush response so it lands in minutes rather than on the daily poll.
+ *   5. cleo can pause crawler reporting remotely, and the kill directive rides
+ *      on the flush response so it lands in minutes rather than on the daily
+ *      poll. That pause covers crawler reporting only. The visitor tag is
+ *      governed by the site admin's switches on the settings screen, which the
+ *      server can never turn back on.
  *
  * ─────────────────────────────────────────────────────────────────────────────
  * WHAT IT SENDS
  * ─────────────────────────────────────────────────────────────────────────────
  * Per request: time, method, host, path (query string stripped), status code,
- * client IP, user-agent, referer, duration. No cookies, no post bodies, no
+ * client IP, user-agent, referer (query string stripped), duration. No cookies, no post bodies, no
  * usernames, no page content. The IP is used server-side to verify a crawler is
  * really who it claims and is never written to disk there.
+ *
+ * That is what the plugin reports on its own. The remote helpers are separate
+ * and each is off until an administrator turns it on: with the Elementor switch
+ * on, CLEO can read a page's stored Elementor layout and text over the REST API
+ * and change it; with the term switch on, it can read and change category and tag
+ * descriptions. The plugin never sends those to CLEO by itself.
  *
  * @package Cleo
  */
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'CLEO_WP_VERSION', '1.1.0' );
+define( 'CLEO_WP_VERSION', '1.4.0' );
+// CLEO's Application Password identifier. Core stores it with each password a
+// CLEO user approves, which is how the Connection panel finds them.
+define( 'CLEO_APP_ID', '9bd4fcea-b9f8-54f3-bf49-7f76be31d2cb' );
+// Where the "Connect to CLEO" link points. A plain link; the plugin makes no request.
+define( 'CLEO_APP_CONNECT_URL', 'https://app.regencleo.ai/connect/wordpress' );
+// Bumped when the plugin's own tables change; cleo_maybe_upgrade_db() acts on it.
+define( 'CLEO_DB_VERSION', '1' );
 define( 'CLEO_WP_FILE', __FILE__ );
 define( 'CLEO_WP_DIR', plugin_dir_path( __FILE__ ) );
 define( 'CLEO_CRON_HOOK', 'cleo_flush_queue' );
@@ -60,6 +76,20 @@ require_once CLEO_WP_DIR . 'includes/class-cleo-queue.php';
 require_once CLEO_WP_DIR . 'includes/class-cleo-config.php';
 require_once CLEO_WP_DIR . 'includes/class-cleo-cache.php';
 require_once CLEO_WP_DIR . 'includes/class-cleo-sender.php';
+require_once CLEO_WP_DIR . 'includes/class-cleo-capabilities.php';
+require_once CLEO_WP_DIR . 'includes/class-cleo-connection.php';
+require_once CLEO_WP_DIR . 'includes/class-cleo-schema.php';
+require_once CLEO_WP_DIR . 'includes/interface-cleo-change-adapter.php';
+require_once CLEO_WP_DIR . 'includes/class-cleo-change-log.php';
+require_once CLEO_WP_DIR . 'includes/class-cleo-url-resolver.php';
+require_once CLEO_WP_DIR . 'includes/class-cleo-cache-purge.php';
+require_once CLEO_WP_DIR . 'includes/class-cleo-term-description.php';
+require_once CLEO_WP_DIR . 'includes/class-cleo-elementor-documents.php';
+require_once CLEO_WP_DIR . 'includes/class-cleo-elementor-validator.php';
+require_once CLEO_WP_DIR . 'includes/class-cleo-helper-routes.php';
+require_once CLEO_WP_DIR . 'includes/class-cleo-changes-screen.php';
+require_once CLEO_WP_DIR . 'includes/class-cleo-rest.php';
+require_once CLEO_WP_DIR . 'includes/class-cleo-llms.php';
 require_once CLEO_WP_DIR . 'includes/class-cleo-settings.php';
 
 /**
@@ -92,6 +122,27 @@ function cleo_store() {
 	return $store;
 }
 
+/**
+ * Install or upgrade the plugin's own tables when the stored DB version is
+ * behind. A no-op until the change log exists, and cheap otherwise: one option
+ * read on an option WordPress has already loaded.
+ */
+function cleo_maybe_upgrade_db() {
+	if ( ! class_exists( 'Cleo_Change_Log' ) ) {
+		return;
+	}
+	if ( get_option( 'cleo_db_version' ) !== CLEO_DB_VERSION ) {
+		Cleo_Change_Log::maybe_install();
+	}
+}
+
+add_action(
+	'plugins_loaded',
+	function () {
+		cleo_safely( 'cleo_maybe_upgrade_db' );
+	}
+);
+
 function cleo_http() {
 	return function ( $url, $args ) {
 		return 'GET' === ( isset( $args['method'] ) ? $args['method'] : 'POST' )
@@ -104,8 +155,96 @@ function cleo_config() {
 	static $config = null;
 	if ( null === $config ) {
 		$config = new Cleo_Config( cleo_store(), cleo_http() );
+		$config->set_state_header_provider( 'cleo_llms_state_header' );
 	}
 	return $config;
+}
+
+/**
+ * Whether the site admin turned on "Serve llms.txt and llms-full.txt from
+ * CLEO". Only the wp-admin form writes this switch (Spec 1, SC5).
+ */
+function cleo_llms_switch_on() {
+	$switches = Cleo_Capabilities::read_switches( cleo_store() );
+	return ! empty( $switches[ Cleo_Llms::FEATURE ] );
+}
+
+/** The X-Cleo-Llms-State value sent with each check-in. */
+function cleo_llms_state_header() {
+	$copy = cleo_store()->get( Cleo_Llms::OPTION_COPY, null );
+	return Cleo_Llms::state_header(
+		cleo_llms_switch_on(),
+		is_array( $copy ) ? $copy : null,
+		Cleo_Llms::owner( Cleo_Llms::detect_env() ),
+		CLEO_WP_VERSION
+	);
+}
+
+/** Collect CLEO's llms.txt now. Scheduled task and settings save only. */
+function cleo_llms_sync() {
+	$config     = cleo_config();
+	$descriptor = $config->llms_descriptor();
+	if ( false === $descriptor && cleo_llms_switch_on() ) {
+		// CLEO did not say (field missing or malformed): keep serving what we have.
+		return 'unchanged';
+	}
+	return Cleo_Llms::sync(
+		cleo_store(),
+		cleo_http(),
+		$config->api_base(),
+		$config->secret_key(),
+		false === $descriptor ? null : $descriptor,
+		cleo_llms_switch_on(),
+		time()
+	);
+}
+
+/** The rewrite state our llms.txt rules should be in right now. */
+function cleo_llms_wanted_state() {
+	$copy = cleo_store()->get( Cleo_Llms::OPTION_COPY, null );
+	$copy = is_array( $copy ) ? $copy : null;
+	return Cleo_Llms::rules_state( cleo_llms_switch_on(), $copy, cleo_llms_owner_if_relevant( $copy ), CLEO_WP_VERSION );
+}
+
+/**
+ * Called from the scheduled task and a settings save. If the wanted state
+ * changed, forget the stored one so the next ordinary request recomputes and
+ * flushes. It never flushes here: under WP-CLI or cron some plugins do not
+ * register their rewrite rules, and a flush there would drop theirs.
+ */
+function cleo_llms_mark_rules() {
+	if ( get_option( Cleo_Llms::OPTION_RULES ) !== cleo_llms_wanted_state() ) {
+		delete_option( Cleo_Llms::OPTION_RULES );
+	}
+}
+
+/**
+ * Recompute whether our llms.txt rewrite rules should exist, register or
+ * remove them on this request, and flush once if that changed. Runs on init
+ * only when the stored state is missing or from another version: after
+ * activation, an upgrade, or cleo_llms_mark_rules(). Never flushes under cron
+ * or WP-CLI.
+ */
+function cleo_llms_refresh_rules() {
+	global $wp_rewrite;
+	$state = cleo_llms_wanted_state();
+	foreach ( Cleo_Llms::rewrite_rules() as $regex => $query ) {
+		if ( Cleo_Llms::state_on( $state ) ) {
+			add_rewrite_rule( $regex, $query, 'top' );
+		} elseif ( isset( $wp_rewrite->extra_rules_top[ $regex ] ) && $wp_rewrite->extra_rules_top[ $regex ] === $query ) {
+			unset( $wp_rewrite->extra_rules_top[ $regex ] );
+		}
+	}
+	// Under cron or WP-CLI some plugins do not register their rules, so a flush
+	// there would drop theirs: keep this request's rules in memory and leave
+	// the state stale for the next ordinary request to flush.
+	if ( wp_doing_cron() || ( defined( 'WP_CLI' ) && WP_CLI ) ) {
+		return;
+	}
+	if ( get_option( Cleo_Llms::OPTION_RULES ) !== $state ) {
+		update_option( Cleo_Llms::OPTION_RULES, $state, true );
+		flush_rewrite_rules( false );
+	}
 }
 
 function cleo_queue() {
@@ -136,9 +275,14 @@ register_activation_hook(
 					)
 				);
 
+				cleo_maybe_upgrade_db();
+
 				if ( ! wp_next_scheduled( CLEO_CRON_HOOK ) ) {
 					wp_schedule_event( time() + 60, 'cleo_minute', CLEO_CRON_HOOK );
 				}
+
+				// The next init decides the llms.txt rules and flushes once.
+				delete_option( Cleo_Llms::OPTION_RULES );
 			}
 		);
 	}
@@ -146,12 +290,43 @@ register_activation_hook(
 
 register_deactivation_hook(
 	__FILE__,
-	function () {
+	function ( $network_wide = false ) {
 		cleo_safely(
-			function () {
+			function () use ( $network_wide ) {
 				$timestamp = wp_next_scheduled( CLEO_CRON_HOOK );
 				if ( $timestamp ) {
 					wp_unschedule_event( $timestamp, CLEO_CRON_HOOK );
+				}
+
+				// Take our llms.txt rules out, so /llms.txt behaves as it did
+				// before the plugin. They were added on this request's init.
+				global $wp_rewrite;
+				foreach ( array_keys( Cleo_Llms::rewrite_rules() ) as $regex ) {
+					unset( $wp_rewrite->extra_rules_top[ $regex ] );
+				}
+				delete_option( Cleo_Llms::OPTION_RULES );
+				flush_rewrite_rules( false );
+
+				// Network deactivation: every other blog may still hold our rules,
+				// which would answer /llms.txt with the front page once the plugin's
+				// query var is gone. Delete each blog's stored rules so WordPress
+				// rebuilds them without ours on its next request.
+				if ( $network_wide && is_multisite() ) {
+					$current = get_current_blog_id();
+					$offset  = 0;
+					do {
+						$ids = get_sites( array( 'fields' => 'ids', 'number' => 100, 'offset' => $offset ) );
+						foreach ( $ids as $blog_id ) {
+							if ( (int) $blog_id === (int) $current ) {
+								continue;
+							}
+							switch_to_blog( $blog_id );
+							delete_option( Cleo_Llms::OPTION_RULES );
+							delete_option( 'rewrite_rules' );
+							restore_current_blog();
+						}
+						$offset += 100;
+					} while ( count( $ids ) === 100 );
 				}
 			}
 		);
@@ -337,10 +512,11 @@ add_action(
  * handle. A tag echoed straight into the head cannot be turned off by anyone
  * except by deactivating this plugin.
  *
- * Only the URL comes from the server, and it is escaped. The server still
- * decides WHERE the script lives, which is what keeps the custom-domain switch
- * automatic, but it can no longer decide what HTML runs on a client's page.
- * See Cleo_Config::snippet_src().
+ * Only the URL comes from the server, and it is escaped and checked. The server
+ * still decides WHERE the script lives among CLEO's domains and the site's own
+ * subdomains, which is what keeps the custom-domain switch automatic, but it
+ * cannot decide what HTML runs on a client's page, point the tag at anyone
+ * else's server, or override the admin's switches. See Cleo_Config::tag_src().
  */
 add_action(
 	'wp_enqueue_scripts',
@@ -355,7 +531,7 @@ add_action(
 				if ( ! $config->is_ready() ) {
 					return;
 				}
-				$src = $config->snippet_src();
+				$src = $config->tag_src();
 				if ( '' === $src ) {
 					return;
 				}
@@ -430,6 +606,107 @@ add_action(
 );
 
 // ---------------------------------------------------------------------------
+// llms.txt: answered from the stored copy, never from the network
+// ---------------------------------------------------------------------------
+
+/**
+ * The llms.txt owner, computed only when our rules could matter. Most sites
+ * never turn the switch on, and they pay nothing here.
+ */
+function cleo_llms_owner_if_relevant( $copy ) {
+	if ( ! cleo_llms_switch_on() || ! isset( $copy['txt']['body'] ) ) {
+		return 'none';
+	}
+	return Cleo_Llms::owner( Cleo_Llms::detect_env() );
+}
+
+/*
+ * Registered last on init, so every other plugin has added its own rules
+ * first and a rule claiming llms.txt is seen. Rules are flushed only when the
+ * wanted state or the plugin version changes, never on every load and never
+ * inside upgrader_process_complete (which runs the previous version's code).
+ * A visitor's request for /llms.txt still re-checks the owner before serving.
+ */
+add_action(
+	'init',
+	function () {
+		cleo_safely(
+			function () {
+				// One autoloaded option on an ordinary page view. The real
+				// decision (copy, switch, other owners) is made here only when
+				// the scheduled task or a settings save marked it stale, or
+				// after activation or an upgrade.
+				$state = get_option( Cleo_Llms::OPTION_RULES );
+				if ( ! Cleo_Llms::state_is_current( $state, CLEO_WP_VERSION ) ) {
+					cleo_llms_refresh_rules();
+					return;
+				}
+				if ( Cleo_Llms::state_on( $state ) ) {
+					foreach ( Cleo_Llms::rewrite_rules() as $regex => $query ) {
+						add_rewrite_rule( $regex, $query, 'top' );
+					}
+				}
+			}
+		);
+	},
+	PHP_INT_MAX
+);
+
+add_filter(
+	'query_vars',
+	function ( $vars ) {
+		$vars[] = 'cleo_llms';
+		return $vars;
+	}
+);
+
+/*
+ * Priority 0: before core's canonical redirect, which would otherwise add a
+ * trailing slash to /llms.txt. The owner is checked again here, so a file or
+ * plugin that appeared since the rules were flushed wins on this request.
+ */
+add_action(
+	'template_redirect',
+	function () {
+		$kind = get_query_var( 'cleo_llms' );
+		if ( 'txt' !== $kind && 'full' !== $kind ) {
+			return;
+		}
+		$response = null;
+		cleo_safely(
+			function () use ( $kind, &$response ) {
+				$copy = cleo_store()->get( Cleo_Llms::OPTION_COPY, null );
+				$copy = is_array( $copy ) ? $copy : null;
+				if ( Cleo_Llms::should_serve( $kind, cleo_llms_switch_on(), $copy, cleo_llms_owner_if_relevant( $copy ) ) ) {
+					$response = Cleo_Llms::response( $kind, $copy );
+				}
+			}
+		);
+		if ( null === $response ) {
+			// Our rule matched but there is nothing of ours to serve (llms-full.txt not
+			// published, or another owner appeared since the rules were flushed). Without
+			// this WordPress would answer the front page or a canonical redirect; the
+			// address should simply not exist, as it did before the plugin.
+			global $wp_query;
+			remove_action( 'template_redirect', 'redirect_canonical' );
+			if ( $wp_query instanceof WP_Query ) {
+				$wp_query->set_404();
+			}
+			status_header( 404 );
+			nocache_headers();
+			return;
+		}
+		status_header( 200 );
+		foreach ( $response['headers'] as $name => $value ) {
+			header( $name . ': ' . $value );
+		}
+		echo $response['body']; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- plain text, sent as text/plain with nosniff.
+		exit;
+	},
+	0
+);
+
+// ---------------------------------------------------------------------------
 // Cron: poll config, ship the queue
 // ---------------------------------------------------------------------------
 
@@ -443,6 +720,12 @@ add_action(
 				if ( $config->is_stale() ) {
 					$config->refresh();
 				}
+
+				// Cheap when nothing changed: a hash comparison, no request.
+				if ( $config->is_ready() ) {
+					cleo_llms_sync();
+				}
+				cleo_llms_mark_rules();
 
 				$sender = new Cleo_Sender( cleo_queue(), $config, cleo_http(), cleo_store() );
 
@@ -535,6 +818,21 @@ add_action(
 						},
 					)
 				);
+			}
+		);
+	}
+);
+
+// ---------------------------------------------------------------------------
+// REST: every route lives under cleo-wp/v1 and is registered in Cleo_REST
+// ---------------------------------------------------------------------------
+
+add_action(
+	'rest_api_init',
+	function () {
+		cleo_safely(
+			function () {
+				Cleo_REST::register();
 			}
 		);
 	}

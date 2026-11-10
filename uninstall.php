@@ -26,14 +26,21 @@ defined( 'WP_UNINSTALL_PLUGIN' ) || exit;
  * At file scope these would be global variables, which Plugin Check flags and
  * which could collide with another plugin's uninstall routine running in the
  * same request.
+ *
+ * Removes this plugin's own data on one blog. It never touches users,
+ * Application Passwords, posts or another plugin's data: WordPress keeps an
+ * Application Password after the plugin is gone, and the site owner revokes it
+ * on the user's profile page.
  */
-function cleo_by_regenai_uninstall() {
+function cleo_by_regenai_uninstall_blog() {
 	global $wpdb;
 
-	$table = $wpdb->prefix . 'cleo_queue';
-	// The table name is built from $wpdb->prefix and a literal, never from
-	// input, and a table name cannot be a prepared placeholder.
-	$wpdb->query( "DROP TABLE IF EXISTS `" . esc_sql( $table ) . "`" ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.DirectDatabaseQuery
+	// Table names are built from $wpdb->prefix and literals, never from input,
+	// and a table name cannot be a prepared placeholder. cleo_changes is the
+	// 1.3.0 table; dropping it here is harmless before it exists.
+	foreach ( array( 'cleo_queue', 'cleo_changes' ) as $suffix ) {
+		$wpdb->query( "DROP TABLE IF EXISTS `" . esc_sql( $wpdb->prefix . $suffix ) . "`" ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.DirectDatabaseQuery
+	}
 
 	$options = array(
 		'cleo_secret_key',
@@ -43,15 +50,44 @@ function cleo_by_regenai_uninstall() {
 		'cleo_sender_state',
 		'cleo_auth_failed',
 		'cleo_coverage',
+		'cleo_switches',
+		'cleo_wp_features',
+		'cleo_db_version',
+		'cleo_llms_copy',
+		'cleo_llms_sync',
+		'cleo_llms_rules',
 	);
 	foreach ( $options as $option ) {
 		delete_option( $option );
 	}
 
-	$timestamp = wp_next_scheduled( 'cleo_flush_queue' );
-	if ( $timestamp ) {
-		wp_unschedule_event( $timestamp, 'cleo_flush_queue' );
+	wp_clear_scheduled_hook( 'cleo_flush_queue' );
+}
+
+/**
+ * Every blog on a network, in pages of 100; just this one on a single site.
+ */
+function cleo_by_regenai_uninstall() {
+	if ( ! is_multisite() ) {
+		cleo_by_regenai_uninstall_blog();
+		return;
 	}
+	$offset = 0;
+	do {
+		$ids = get_sites(
+			array(
+				'fields' => 'ids',
+				'number' => 100,
+				'offset' => $offset,
+			)
+		);
+		foreach ( $ids as $blog_id ) {
+			switch_to_blog( (int) $blog_id );
+			cleo_by_regenai_uninstall_blog();
+			restore_current_blog();
+		}
+		$offset += 100;
+	} while ( ! empty( $ids ) );
 }
 
 cleo_by_regenai_uninstall();
