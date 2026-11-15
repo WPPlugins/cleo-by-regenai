@@ -69,7 +69,7 @@ class Cleo_Llms {
 			$env[ $fact ] = false;
 		}
 		$checks = array(
-			'subfolder'        => array( __CLASS__, 'home_in_subfolder' ),
+			'subfolder'        => array( 'Cleo_Site_Settings', 'home_in_subfolder' ),
 			'file'             => array( __CLASS__, 'real_file_present' ),
 			'yoast'            => array( __CLASS__, 'yoast_llms_on' ),
 			'aioseo'           => array( __CLASS__, 'aioseo_llms_on' ),
@@ -93,25 +93,8 @@ class Cleo_Llms {
 	 * plugin's settings, files or rules.
 	 */
 
-	private static function home_in_subfolder(): bool {
-		$path = wp_parse_url( home_url(), PHP_URL_PATH );
-		return is_string( $path ) && '' !== trim( $path, '/' );
-	}
-
 	private static function real_file_present(): bool {
-		if ( ! function_exists( 'get_home_path' ) ) {
-			require_once ABSPATH . 'wp-admin/includes/file.php';
-		}
-		$dirs = array( get_home_path() );
-		if ( ! empty( $_SERVER['DOCUMENT_ROOT'] ) && is_string( $_SERVER['DOCUMENT_ROOT'] ) ) {
-			$dirs[] = sanitize_text_field( wp_unslash( $_SERVER['DOCUMENT_ROOT'] ) );
-		}
-		foreach ( $dirs as $dir ) {
-			if ( '' !== $dir && file_exists( trailingslashit( $dir ) . 'llms.txt' ) ) {
-				return true;
-			}
-		}
-		return false;
+		return Cleo_Site_Settings::root_file_present( 'llms.txt' );
 	}
 
 	private static function yoast_llms_on(): bool {

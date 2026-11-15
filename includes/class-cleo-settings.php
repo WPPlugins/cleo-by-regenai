@@ -17,6 +17,17 @@ class Cleo_Settings {
 	const PAGE_SLUG  = 'cleo-by-regenai';
 	const NONCE      = 'cleo_save_settings';
 	const NONCE_HELPERS = 'cleo_save_remote_helpers';
+	const NONCE_SEO_HOSTS  = 'cleo_save_seo_hosts';
+	const NONCE_SEO_EXPORT = 'cleo_seo_export';
+	const NONCE_SITE_SETTINGS = 'cleo_save_site_settings';
+	/** The nonce action of a "Turn off" form is this prefix plus the key. */
+	const NONCE_SITE_OFF_PREFIX = 'cleo_site_setting_off_';
+	/** The admin-post action that streams the JSON export. */
+	const EXPORT_ACTION = 'cleo_seo_export';
+	/** Most hosts the canonical allowlist keeps. */
+	const MAX_CANONICAL_HOSTS = 50;
+	/** One LDH hostname with at least one dot, already lowercased and trimmed. */
+	const HOSTNAME_PATTERN = '/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/';
 	const CAPABILITY = 'manage_options';
 
 	public static function register() {
@@ -223,6 +234,11 @@ class Cleo_Settings {
 				'label' => __( 'Let CLEO edit category and tag descriptions', 'cleo-by-regenai' ),
 				'none'  => '',
 			),
+			'seo_fields'            => array(
+				'field' => 'cleo_helper_seo_fields',
+				'label' => __( 'Let CLEO change SEO titles, descriptions and canonical links', 'cleo-by-regenai' ),
+				'none'  => '',
+			),
 		);
 	}
 
@@ -280,7 +296,7 @@ class Cleo_Settings {
 		return __( 'Remote helper settings saved.', 'cleo-by-regenai' );
 	}
 
-	/** The Remote helpers form: four local switches, all off until an administrator turns them on. */
+	/** The Remote helpers form: five local switches, all off until an administrator turns them on. */
 	private static function render_helpers_panel( $store ) {
 		$switches = Cleo_Capabilities::read_switches( $store );
 		$blocked  = array(
@@ -294,7 +310,11 @@ class Cleo_Settings {
 			<p><?php esc_html_e( 'CLEO can only do these things after you turn them on here. Every change CLEO makes is listed under CLEO changes, and most can be undone there.', 'cleo-by-regenai' ); ?></p>
 			<table class="form-table" role="presentation">
 				<?php foreach ( self::helper_fields() as $key => $row ) : ?>
-					<?php $status = self::helper_status( Cleo_Capabilities::feature( $key, $switches[ $key ] ), $row['none'] ); ?>
+					<?php
+					$status = 'seo_fields' === $key
+						? self::seo_status( self::seo_feature() )
+						: self::helper_status( Cleo_Capabilities::feature( $key, $switches[ $key ] ), $row['none'] );
+					?>
 					<tr>
 						<td>
 							<label for="<?php echo esc_attr( $row['field'] ); ?>">
@@ -327,6 +347,487 @@ class Cleo_Settings {
 			<?php submit_button( __( 'Save remote helpers', 'cleo-by-regenai' ), 'primary', 'cleo_helpers_submit' ); ?>
 		</form>
 		<?php
+	}
+
+	// -------------------------------------------------------------------------
+	// Site-wide settings
+	// -------------------------------------------------------------------------
+
+	/** The site-wide switches, in display order: feature key => form field and checkbox copy. */
+	private static function site_setting_fields() {
+		return array(
+			'robots_sitemap' => array(
+				'field' => 'cleo_site_robots_sitemap',
+				'name'  => __( 'Sitemap line in robots.txt', 'cleo-by-regenai' ),
+				'label' => __( 'Let CLEO add your sitemap\'s address to robots.txt', 'cleo-by-regenai' ),
+			),
+			'xml_sitemap'    => array(
+				'field' => 'cleo_site_xml_sitemap',
+				'name'  => __( 'WordPress XML sitemap', 'cleo-by-regenai' ),
+				'label' => __( 'Let CLEO switch WordPress\'s built-in XML sitemap back on', 'cleo-by-regenai' ),
+			),
+			'canonical_link' => array(
+				'field' => 'cleo_site_canonical_link',
+				'name'  => __( 'Standard canonical link', 'cleo-by-regenai' ),
+				'label' => __( 'Let CLEO put back WordPress\'s standard canonical link', 'cleo-by-regenai' ),
+			),
+			'favicon'        => array(
+				'field' => 'cleo_site_favicon',
+				'name'  => __( 'Site icon link', 'cleo-by-regenai' ),
+				'label' => __( 'Let CLEO put back the link to your site icon', 'cleo-by-regenai' ),
+			),
+		);
+	}
+
+	/**
+	 * Saves the Site-wide settings form: the four local switches. Returns a
+	 * notice, or an empty string when nothing valid was submitted.
+	 */
+	private static function handle_site_settings_post( $store ) {
+		if ( empty( $_POST['cleo_site_settings_submit'] ) || ! current_user_can( self::CAPABILITY ) ) {
+			return '';
+		}
+		if ( ! isset( $_POST['cleo_site_settings_nonce'] ) || ! wp_verify_nonce( sanitize_key( wp_unslash( $_POST['cleo_site_settings_nonce'] ) ), self::NONCE_SITE_SETTINGS ) ) {
+			return '';
+		}
+		// An unticked checkbox is absent from the post, which means off.
+		$input = array();
+		foreach ( self::site_setting_fields() as $key => $row ) {
+			$input[ $key ] = isset( $_POST[ $row['field'] ] );
+		}
+		Cleo_Capabilities::write_switches( $store, $input );
+		return __( 'Site-wide settings saved.', 'cleo-by-regenai' );
+	}
+
+	/**
+	 * Runs a "Turn off" form: clears one stored value through the change log, so
+	 * it leaves a receipt, with the switch off and with CLEO disconnected.
+	 * Returns a notice, or an empty string when the request is not allowed.
+	 */
+	public static function handle_site_setting_off_post(): string {
+		if ( empty( $_POST['cleo_site_off_submit'] ) || ! current_user_can( self::CAPABILITY ) ) {
+			return '';
+		}
+		$key = isset( $_POST['cleo_site_off_key'] ) ? sanitize_key( wp_unslash( $_POST['cleo_site_off_key'] ) ) : '';
+		if ( ! Cleo_Site_Settings::is_key( $key ) ) {
+			return '';
+		}
+		$field = 'cleo_site_off_nonce_' . $key;
+		if ( ! isset( $_POST[ $field ] ) || ! wp_verify_nonce( sanitize_key( wp_unslash( $_POST[ $field ] ) ), self::NONCE_SITE_OFF_PREFIX . $key ) ) {
+			return '';
+		}
+		$id      = wp_generate_uuid4();
+		$receipt = Cleo_Change_Log::run(
+			array(
+				'feature'      => $key,
+				'operation_id' => $id,
+				'request_hash' => Cleo_Change_Log::request_hash(
+					'POST',
+					'local/site-settings/' . $key,
+					array(
+						'operation_id' => $id,
+						'value'        => null,
+					)
+				),
+				'target'       => array(
+					'kind'    => 'site',
+					'id'      => null,
+					'subtype' => $key,
+				),
+				'source'       => 'local',
+			),
+			Cleo_Site_Setting_Change::local_off( $key )
+		);
+		if ( is_wp_error( $receipt ) ) {
+			return 'cleo_locked' === $receipt->get_error_code()
+				? __( 'Another change is in progress. Try again in a moment.', 'cleo-by-regenai' )
+				: __( 'CLEO could not turn this setting off. Undo the change under CLEO changes instead.', 'cleo-by-regenai' );
+		}
+		if ( ! in_array( $receipt['state'], array( 'saved', 'unchanged' ), true ) ) {
+			return __( 'The change did not finish. Undo it under CLEO changes.', 'cleo-by-regenai' );
+		}
+		return __( 'Setting turned off. You can turn it back on from CLEO changes with Undo.', 'cleo-by-regenai' );
+	}
+
+	/** Plain words for one conflict token that blocks a setting. */
+	private static function site_blocked_text( string $token, array $env ): string {
+		switch ( $token ) {
+			case 'robots_file':
+				return __( 'Your site has a robots.txt file, which WordPress cannot change.', 'cleo-by-regenai' );
+			case 'subfolder_install':
+				return __( 'Your site lives in a subfolder, so its robots.txt is not WordPress\'s.', 'cleo-by-regenai' );
+			case 'plain_permalinks':
+				return __( 'Your permalinks are set to Plain, so WordPress does not serve a robots.txt.', 'cleo-by-regenai' );
+			case 'sitemap_plugin':
+				return __( 'Jetpack provides your sitemap.', 'cleo-by-regenai' );
+			case 'seo_plugin':
+				$found = isset( $env['seo_plugins'] ) && is_array( $env['seo_plugins'] ) ? $env['seo_plugins'] : array();
+				if ( 1 !== count( $found ) ) {
+					return __( 'More than one SEO plugin is active, so CLEO leaves this alone.', 'cleo-by-regenai' );
+				}
+				/* translators: %s: an SEO plugin name. */
+				return sprintf( __( '%s manages this.', 'cleo-by-regenai' ), self::owner_name( (string) $found[0]['id'] ) );
+		}
+		return '';
+	}
+
+	/**
+	 * The status lines under one site-wide checkbox: what is on, what pauses
+	 * it, and what CLEO will not change. Tokens that are not shown (a plugin
+	 * that is not there) say nothing.
+	 *
+	 * @param string     $key   Feature key.
+	 * @param array|null $value The stored value, or null.
+	 * @param array      $env   Cleo_Site_Settings::env_for() facts.
+	 * @return string[]
+	 */
+	public static function site_setting_status( string $key, ?array $value, array $env ): array {
+		$lines   = array();
+		$blocked = Cleo_Site_Settings::blocking( $key, $env );
+		$reasons = array();
+		foreach ( $blocked as $token ) {
+			$reasons[] = self::site_blocked_text( $token, $env );
+		}
+		if ( null !== $value && array() === $blocked ) {
+			switch ( $key ) {
+				case 'robots_sitemap':
+					/* translators: %s: a sitemap address. */
+					$lines[] = sprintf( __( 'On: CLEO adds Sitemap: %s', 'cleo-by-regenai' ), home_url( '/' . $value['sitemap_path'] ) );
+					break;
+				case 'xml_sitemap':
+					$lines[] = __( 'On: WordPress\'s built-in XML sitemap is switched on.', 'cleo-by-regenai' );
+					break;
+				case 'canonical_link':
+					$lines[] = __( 'On: WordPress\'s standard canonical link is put back when your theme removes it.', 'cleo-by-regenai' );
+					break;
+				case 'favicon':
+					$lines[] = __( 'On: the link to your site icon is put back when your theme removes it.', 'cleo-by-regenai' );
+					break;
+			}
+		} elseif ( array() !== $blocked ) {
+			$prefix = null !== $value ? __( 'Paused: ', 'cleo-by-regenai' ) : __( 'Not available: ', 'cleo-by-regenai' );
+			foreach ( $reasons as $reason ) {
+				$lines[] = $prefix . $reason;
+			}
+		}
+		foreach ( Cleo_Site_Settings::non_blocking( $key, $env ) as $token ) {
+			if ( 'search_engines_discouraged' === $token ) {
+				$lines[] = __( 'WordPress is set to discourage search engines. CLEO never changes that setting. You can change it under Settings > Reading.', 'cleo-by-regenai' );
+			} elseif ( 'no_site_icon' === $token ) {
+				$lines[] = __( 'No site icon is chosen. Choose one under Appearance > Customise.', 'cleo-by-regenai' );
+			}
+		}
+		return $lines;
+	}
+
+	/** The Site-wide settings form: four local switches, all off until an administrator turns them on. */
+	private static function render_site_settings_panel( $store ) {
+		$switches = Cleo_Capabilities::read_switches( $store );
+		$stored   = array();
+		?>
+		<form method="post">
+			<?php wp_nonce_field( self::NONCE_SITE_SETTINGS, 'cleo_site_settings_nonce' ); ?>
+			<h2><?php esc_html_e( 'Site-wide settings', 'cleo-by-regenai' ); ?></h2>
+			<p><?php esc_html_e( 'CLEO can change these settings for your whole site after you allow it here. Each change is listed under CLEO changes, where you can undo it. They keep working if your CLEO plan ends. They stop if you deactivate this plugin.', 'cleo-by-regenai' ); ?></p>
+			<table class="form-table" role="presentation">
+				<?php foreach ( self::site_setting_fields() as $key => $row ) : ?>
+					<?php
+					$value = Cleo_Site_Settings::read( $store, $key );
+					if ( null !== $value ) {
+						$stored[ $key ] = $row;
+					}
+					$lines = self::site_setting_status( $key, $value, Cleo_Site_Settings::env_for( $key ) );
+					?>
+					<tr>
+						<td>
+							<label for="<?php echo esc_attr( $row['field'] ); ?>">
+								<input name="<?php echo esc_attr( $row['field'] ); ?>" id="<?php echo esc_attr( $row['field'] ); ?>" type="checkbox" value="1" <?php checked( $switches[ $key ] ); ?> />
+								<?php echo esc_html( $row['label'] ); ?>
+							</label>
+							<?php foreach ( $lines as $line ) : ?>
+								<p class="description"><?php echo esc_html( $line ); ?></p>
+							<?php endforeach; ?>
+						</td>
+					</tr>
+				<?php endforeach; ?>
+			</table>
+			<?php submit_button( __( 'Save site-wide settings', 'cleo-by-regenai' ), 'primary', 'cleo_site_settings_submit' ); ?>
+		</form>
+		<?php if ( $stored ) : ?>
+			<h3><?php esc_html_e( 'Settings CLEO has changed', 'cleo-by-regenai' ); ?></h3>
+			<?php foreach ( $stored as $key => $row ) : ?>
+				<form method="post" style="margin-bottom:.5em">
+					<?php wp_nonce_field( self::NONCE_SITE_OFF_PREFIX . $key, 'cleo_site_off_nonce_' . $key ); ?>
+					<input type="hidden" name="cleo_site_off_key" value="<?php echo esc_attr( $key ); ?>" />
+					<?php echo esc_html( $row['name'] ); ?>
+					<?php submit_button( __( 'Turn off', 'cleo-by-regenai' ), 'secondary small', 'cleo_site_off_submit', false ); ?>
+				</form>
+			<?php endforeach; ?>
+		<?php endif; ?>
+		<?php
+	}
+
+	// -------------------------------------------------------------------------
+	// SEO fields
+	// -------------------------------------------------------------------------
+
+	/**
+	 * The seo_fields facts as the status line reads them: reason (with the
+	 * switch taken as on), integrations and details. The owners class is
+	 * Cleo_SEO_Service's, so the screen and the routes agree.
+	 */
+	public static function seo_feature(): array {
+		$owners = Cleo_SEO_Service::$owners;
+		$facts  = $owners::facts();
+		return array(
+			'reason'       => Cleo_Capabilities::reason( $facts, true ),
+			'integrations' => $facts['integrations'],
+			'details'      => (array) $facts['details'],
+		);
+	}
+
+	/** An owner id's product name. */
+	private static function owner_name( string $id ): string {
+		$names = array(
+			'yoast'             => 'Yoast SEO',
+			'rank_math'         => 'Rank Math',
+			'aioseo'            => 'All in One SEO',
+			'seopress'          => 'SEOPress',
+			'the_seo_framework' => 'The SEO Framework',
+		);
+		return isset( $names[ $id ] ) ? $names[ $id ] : $id;
+	}
+
+	/**
+	 * The line under the SEO switch: who owns the fields, or why CLEO will not
+	 * change them.
+	 *
+	 * @param array $feature seo_feature() output.
+	 */
+	public static function seo_status( array $feature ): string {
+		$found = $feature['integrations'];
+		if ( empty( $found ) ) {
+			return __( 'No SEO plugin detected. CLEO stores the values and prints them itself.', 'cleo-by-regenai' );
+		}
+		if ( count( $found ) > 1 ) {
+			$names = array_map(
+				function ( $owner ) {
+					return self::owner_name( $owner['id'] );
+				},
+				$found
+			);
+			$last  = array_pop( $names );
+			if ( 1 === count( $names ) ) {
+				/* translators: 1: an SEO plugin name, 2: another SEO plugin name. */
+				return sprintf( __( '%1$s and %2$s are both active. CLEO will not change SEO fields until only one is.', 'cleo-by-regenai' ), $names[0], $last );
+			}
+			/* translators: 1: SEO plugin names, comma separated, 2: the last SEO plugin name. */
+			return sprintf( __( '%1$s and %2$s are all active. CLEO will not change SEO fields until only one is.', 'cleo-by-regenai' ), implode( ', ', $names ), $last );
+		}
+		$name  = self::owner_name( $found[0]['id'] );
+		$named = trim( $name . ' ' . (string) $found[0]['version'] );
+		if ( 'unsupported_version' === $feature['reason'] ) {
+			/* translators: %s: SEO plugin name and version. */
+			return sprintf( __( '%s has not been tested with CLEO yet.', 'cleo-by-regenai' ), $named );
+		}
+		if ( 'seopress' === $found[0]['id'] && 'unsupported_api' === $feature['reason'] ) {
+			return __( 'SEOPress titles are switched off in SEOPress.', 'cleo-by-regenai' );
+		}
+		/* translators: 1: SEO plugin name and version, 2: SEO plugin name. */
+		return sprintf( __( '%1$s detected. CLEO writes into %2$s\'s own fields, and %2$s prints them.', 'cleo-by-regenai' ), $named, $name );
+	}
+
+	/** Plain words for one row of the supported matrix. */
+	private static function fields_text( array $fields ): string {
+		$words = array(
+			'title'       => __( 'title', 'cleo-by-regenai' ),
+			'description' => __( 'description', 'cleo-by-regenai' ),
+			'canonical'   => __( 'canonical link', 'cleo-by-regenai' ),
+		);
+		$out   = array();
+		foreach ( $fields as $field ) {
+			$out[] = isset( $words[ $field ] ) ? $words[ $field ] : $field;
+		}
+		return $out ? ucfirst( implode( ', ', $out ) ) : __( 'None', 'cleo-by-regenai' );
+	}
+
+	/**
+	 * The hosts box: one hostname per line, trimmed, lowercased, de-duplicated.
+	 *
+	 * @param string $text Unslashed textarea input.
+	 * @return array{hosts:string[],invalid:int,dropped:bool}
+	 */
+	private static function parse_hosts( string $text ): array {
+		$hosts   = array();
+		$invalid = 0;
+		foreach ( preg_split( '/\r\n|\r|\n/', $text ) as $line ) {
+			$line = strtolower( trim( $line ) );
+			if ( '' === $line ) {
+				continue;
+			}
+			if ( strlen( $line ) > 253 || 1 !== preg_match( self::HOSTNAME_PATTERN, $line ) ) {
+				++$invalid;
+				continue;
+			}
+			$hosts[ $line ] = true;
+		}
+		$hosts = array_keys( $hosts );
+		return array(
+			'hosts'   => array_slice( $hosts, 0, self::MAX_CANONICAL_HOSTS ),
+			'invalid' => $invalid,
+			'dropped' => count( $hosts ) > self::MAX_CANONICAL_HOSTS,
+		);
+	}
+
+	/**
+	 * Saves the canonical-host allowlist. Returns a notice, or an empty string
+	 * when nothing was submitted or the request is not allowed. Only this form
+	 * writes the option.
+	 */
+	public static function handle_seo_hosts_post(): string {
+		if ( empty( $_POST['cleo_seo_hosts_submit'] ) || ! current_user_can( self::CAPABILITY ) ) {
+			return '';
+		}
+		if ( ! isset( $_POST['cleo_seo_hosts_nonce'] ) || ! wp_verify_nonce( sanitize_key( wp_unslash( $_POST['cleo_seo_hosts_nonce'] ) ), self::NONCE_SEO_HOSTS ) ) {
+			return '';
+		}
+		// Each line is validated against HOSTNAME_PATTERN below; nothing else is kept.
+		$text   = isset( $_POST['cleo_seo_canonical_hosts'] ) && is_string( $_POST['cleo_seo_canonical_hosts'] ) ? wp_unslash( $_POST['cleo_seo_canonical_hosts'] ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+		$parsed = self::parse_hosts( $text );
+		$option = Cleo_SEO_Service::OPTION_CANONICAL_HOSTS;
+		if ( false === get_option( $option, false ) ) {
+			add_option( $option, $parsed['hosts'], '', 'no' );
+		} else {
+			update_option( $option, $parsed['hosts'], false );
+		}
+		$notice = __( 'Canonical link hosts saved.', 'cleo-by-regenai' );
+		if ( $parsed['invalid'] > 0 ) {
+			$notice .= ' ' . sprintf(
+				/* translators: %d: number of lines. */
+				_n( '%d line was not a hostname and was left out.', '%d lines were not hostnames and were left out.', $parsed['invalid'], 'cleo-by-regenai' ),
+				$parsed['invalid']
+			);
+		}
+		if ( $parsed['dropped'] ) {
+			/* translators: %d: the most hosts kept. */
+			$notice .= ' ' . sprintf( __( 'Only the first %d were kept.', 'cleo-by-regenai' ), self::MAX_CANONICAL_HOSTS );
+		}
+		return $notice;
+	}
+
+	/** The export link, with its nonce. */
+	private static function export_url(): string {
+		return admin_url( 'admin-post.php?action=' . self::EXPORT_ACTION . '&_wpnonce=' . wp_create_nonce( self::NONCE_SEO_EXPORT ) );
+	}
+
+	/**
+	 * The SEO fields panel: the detected owner, what CLEO can change through it,
+	 * the canonical-host allowlist, values CLEO stored itself, and the export.
+	 */
+	private static function render_seo_panel() {
+		$feature = self::seo_feature();
+		$owner   = isset( $feature['details']['owner'] ) ? $feature['details']['owner'] : 'none';
+		$matrix  = isset( $feature['details']['supported'] ) ? (array) $feature['details']['supported'] : array();
+		$stored  = Cleo_SEO_Core::stored_count();
+		$hosts   = get_option( Cleo_SEO_Service::OPTION_CANONICAL_HOSTS, array() );
+		$hosts   = is_array( $hosts ) ? array_filter( $hosts, 'is_string' ) : array();
+		$rows    = array(
+			'post' => __( 'Posts and pages', 'cleo-by-regenai' ),
+			'term' => __( 'Categories and tags', 'cleo-by-regenai' ),
+			'home' => __( 'Home page', 'cleo-by-regenai' ),
+		);
+		?>
+		<div id="cleo-seo-fields">
+			<h2><?php esc_html_e( 'SEO fields', 'cleo-by-regenai' ); ?></h2>
+			<p><strong><?php esc_html_e( 'SEO plugin:', 'cleo-by-regenai' ); ?></strong> <?php echo esc_html( self::seo_status( $feature ) ); ?></p>
+			<?php if ( $matrix ) : ?>
+				<table class="widefat striped" style="max-width:720px">
+					<thead>
+						<tr>
+							<th><?php esc_html_e( 'Where', 'cleo-by-regenai' ); ?></th>
+							<th><?php esc_html_e( 'What CLEO can change', 'cleo-by-regenai' ); ?></th>
+						</tr>
+					</thead>
+					<tbody>
+						<?php foreach ( $rows as $kind => $label ) : ?>
+							<tr>
+								<td><?php echo esc_html( $label ); ?></td>
+								<td><?php echo esc_html( self::fields_text( isset( $matrix[ $kind ] ) ? (array) $matrix[ $kind ] : array() ) ); ?></td>
+							</tr>
+						<?php endforeach; ?>
+					</tbody>
+				</table>
+			<?php endif; ?>
+			<?php if ( 'none' === $owner ) : ?>
+				<p class="description"><?php esc_html_e( 'With no SEO plugin active, CLEO prints these values itself, and only while this plugin is active.', 'cleo-by-regenai' ); ?></p>
+			<?php elseif ( $stored > 0 ) : ?>
+				<p class="description">
+					<?php
+					echo esc_html(
+						sprintf(
+							/* translators: %d: number of stored values. */
+							_n(
+								'CLEO still holds %d SEO value it stored itself while no SEO plugin was active. It is not printed while an SEO plugin is active.',
+								'CLEO still holds %d SEO values it stored itself while no SEO plugin was active. They are not printed while an SEO plugin is active.',
+								$stored,
+								'cleo-by-regenai'
+							),
+							$stored
+						)
+					);
+					?>
+				</p>
+			<?php endif; ?>
+			<?php if ( 'none' === $owner || $stored > 0 ) : ?>
+				<div class="notice notice-warning inline">
+					<p><?php esc_html_e( 'Deleting the CLEO plugin removes the SEO values CLEO stores itself. Export them first if you may want them later. Deactivating the plugin keeps them.', 'cleo-by-regenai' ); ?></p>
+				</div>
+			<?php endif; ?>
+			<p><a class="button button-secondary" href="<?php echo esc_url( self::export_url() ); ?>"><?php esc_html_e( 'Export JSON', 'cleo-by-regenai' ); ?></a></p>
+
+			<form method="post">
+				<?php wp_nonce_field( self::NONCE_SEO_HOSTS, 'cleo_seo_hosts_nonce' ); ?>
+				<h3><label for="cleo_seo_canonical_hosts"><?php esc_html_e( 'Other sites a canonical link may point to', 'cleo-by-regenai' ); ?></label></h3>
+				<p class="description"><?php esc_html_e( 'One hostname per line, for example shop.example.com. CLEO may always point a canonical link at this site. Leave the box empty to allow nothing else.', 'cleo-by-regenai' ); ?></p>
+				<textarea name="cleo_seo_canonical_hosts" id="cleo_seo_canonical_hosts" rows="5" class="large-text code"><?php echo esc_textarea( implode( "\n", $hosts ) ); ?></textarea>
+				<?php submit_button( __( 'Save canonical link hosts', 'cleo-by-regenai' ), 'secondary', 'cleo_seo_hosts_submit' ); ?>
+			</form>
+		</div>
+		<?php
+	}
+
+	/** manage_options and the export nonce. */
+	public static function export_allowed(): bool {
+		if ( ! current_user_can( self::CAPABILITY ) || ! isset( $_GET['_wpnonce'] ) ) {
+			return false;
+		}
+		return (bool) wp_verify_nonce( sanitize_key( wp_unslash( $_GET['_wpnonce'] ) ), self::NONCE_SEO_EXPORT );
+	}
+
+	/** The export as JSON. Empty groups are objects, never lists. */
+	public static function export_body(): string {
+		$data = Cleo_SEO_Core::export();
+		return (string) wp_json_encode(
+			array(
+				'post' => (object) $data['post'],
+				'term' => (object) $data['term'],
+				'home' => (object) $data['home'],
+			),
+			JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT
+		);
+	}
+
+	/** admin-post handler: streams the export as a download. */
+	public static function handle_seo_export() {
+		if ( ! self::export_allowed() ) {
+			wp_die( esc_html__( 'You are not allowed to export these values.', 'cleo-by-regenai' ), '', array( 'response' => 403 ) );
+		}
+		$body = self::export_body();
+		nocache_headers();
+		header( 'Content-Type: application/json; charset=utf-8' );
+		header( 'Content-Disposition: attachment; filename="cleo-seo-fields-' . (int) get_current_blog_id() . '-' . gmdate( 'Y-m-d' ) . '.json"' );
+		echo $body; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- a JSON download, not HTML.
+		exit;
 	}
 
 	private static function handle_post( $store, $config ) {
@@ -484,6 +985,15 @@ class Cleo_Settings {
 		if ( '' === $message ) {
 			$message = self::handle_helpers_post( $store );
 		}
+		if ( '' === $message ) {
+			$message = self::handle_site_settings_post( $store );
+		}
+		if ( '' === $message ) {
+			$message = self::handle_site_setting_off_post();
+		}
+		if ( '' === $message ) {
+			$message = self::handle_seo_hosts_post();
+		}
 		$coverage = $store->get( 'cleo_coverage', array() );
 		$state    = $store->get( Cleo_Sender::STATE_OPTION, array() );
 		$queue    = cleo_queue();
@@ -570,6 +1080,10 @@ class Cleo_Settings {
 			</form>
 
 			<?php self::render_helpers_panel( $store ); ?>
+
+			<?php self::render_site_settings_panel( $store ); ?>
+
+			<?php self::render_seo_panel(); ?>
 
 			<?php self::render_connection_panel(); ?>
 

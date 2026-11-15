@@ -47,6 +47,8 @@ class Cleo_REST {
 			)
 		);
 		Cleo_Helper_Routes::register();
+		Cleo_Site_Settings_Routes::register();
+		Cleo_SEO_REST::register();
 	}
 
 	/**

@@ -243,6 +243,13 @@ class Cleo_Helper_Routes {
 				if ( ! Cleo_REST::switch_on( $receipt['feature'] ) ) {
 					return Cleo_REST::error( 'cleo_feature_disabled', 403 );
 				}
+				// SEO fields also need the owner's own field capability, as the
+				// forward write did. A resend of a recorded undo is answered as is.
+				if ( Cleo_SEO_Service::FEATURE === $receipt['feature']
+					&& null === Cleo_Change_Log::get( $body['operation_id'] )
+					&& ! Cleo_SEO_Service::may_undo( $receipt ) ) {
+					return Cleo_REST::error( 'cleo_forbidden', 403 );
+				}
 				$undone = Cleo_Change_Log::undo( $receipt['operation_id'], $body['operation_id'], 'remote' );
 				if ( is_wp_error( $undone ) ) {
 					return $undone;
@@ -445,7 +452,7 @@ class Cleo_Helper_Routes {
 	 *
 	 * @param WP_Error $error A cleo_rate_limited error.
 	 */
-	private static function rate_limited( WP_Error $error ): WP_REST_Response {
+	public static function rate_limited( WP_Error $error ): WP_REST_Response {
 		$data                = $error->get_error_data();
 		$data                = is_array( $data ) ? $data : array();
 		$wait                = isset( $data['retry_after'] ) ? max( 1, (int) $data['retry_after'] ) : Cleo_Cache_Purge::TARGETED_WINDOW;

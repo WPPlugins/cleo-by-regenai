@@ -4,7 +4,7 @@
  * Description:  Installs the Cleo visitor tag and reports AI crawler activity
  *               (ChatGPT, Claude, Perplexity, Gemini) back to your Cleo GEO
  *               dashboard. One key, no code changes.
- * Version:      1.4.0
+ * Version:      1.6.0
  * Requires at least: 6.0
  * Requires PHP: 7.4
  * Author:       Regenerative AI
@@ -47,14 +47,16 @@
  * and each is off until an administrator turns it on: with the Elementor switch
  * on, CLEO can read a page's stored Elementor layout and text over the REST API
  * and change it; with the term switch on, it can read and change category and tag
- * descriptions. The plugin never sends those to CLEO by itself.
+ * descriptions; with the SEO switch on, it can read and change a page's SEO
+ * title, meta description and canonical link (never its content). The plugin
+ * never sends those to CLEO by itself.
  *
  * @package Cleo
  */
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'CLEO_WP_VERSION', '1.4.0' );
+define( 'CLEO_WP_VERSION', '1.6.0' );
 // CLEO's Application Password identifier. Core stores it with each password a
 // CLEO user approves, which is how the Connection panel finds them.
 define( 'CLEO_APP_ID', '9bd4fcea-b9f8-54f3-bf49-7f76be31d2cb' );
@@ -79,8 +81,26 @@ require_once CLEO_WP_DIR . 'includes/class-cleo-sender.php';
 require_once CLEO_WP_DIR . 'includes/class-cleo-capabilities.php';
 require_once CLEO_WP_DIR . 'includes/class-cleo-connection.php';
 require_once CLEO_WP_DIR . 'includes/class-cleo-schema.php';
+require_once CLEO_WP_DIR . 'includes/seo/class-cleo-seo-values.php';
+require_once CLEO_WP_DIR . 'includes/seo/interface-cleo-seo-adapter.php';
+require_once CLEO_WP_DIR . 'includes/seo/class-cleo-seo-targets.php';
+require_once CLEO_WP_DIR . 'includes/seo/class-cleo-seo-core.php';
+require_once CLEO_WP_DIR . 'includes/seo/class-cleo-seo-yoast.php';
+require_once CLEO_WP_DIR . 'includes/seo/class-cleo-seo-rank-math.php';
+require_once CLEO_WP_DIR . 'includes/seo/class-cleo-seo-aioseo.php';
+require_once CLEO_WP_DIR . 'includes/seo/class-cleo-seo-seopress.php';
+require_once CLEO_WP_DIR . 'includes/seo/class-cleo-seo-tsf.php';
+require_once CLEO_WP_DIR . 'includes/seo/class-cleo-seo-owners.php';
 require_once CLEO_WP_DIR . 'includes/interface-cleo-change-adapter.php';
 require_once CLEO_WP_DIR . 'includes/class-cleo-change-log.php';
+require_once CLEO_WP_DIR . 'includes/seo/class-cleo-seo-change.php';
+require_once CLEO_WP_DIR . 'includes/class-cleo-seo-service.php';
+require_once CLEO_WP_DIR . 'includes/class-cleo-seo-rest.php';
+require_once CLEO_WP_DIR . 'includes/class-cleo-seo-render.php';
+require_once CLEO_WP_DIR . 'includes/class-cleo-site-settings.php';
+require_once CLEO_WP_DIR . 'includes/class-cleo-site-setting-change.php';
+require_once CLEO_WP_DIR . 'includes/class-cleo-site-settings-render.php';
+require_once CLEO_WP_DIR . 'includes/class-cleo-site-settings-routes.php';
 require_once CLEO_WP_DIR . 'includes/class-cleo-url-resolver.php';
 require_once CLEO_WP_DIR . 'includes/class-cleo-cache-purge.php';
 require_once CLEO_WP_DIR . 'includes/class-cleo-term-description.php';
@@ -839,6 +859,30 @@ add_action(
 );
 
 // ---------------------------------------------------------------------------
+// Front end: with no SEO plugin active, print CLEO's stored SEO fields
+// ---------------------------------------------------------------------------
+
+if ( ! is_admin() ) {
+	cleo_safely(
+		function () {
+			Cleo_SEO_Render::register();
+		}
+	);
+}
+
+// ---------------------------------------------------------------------------
+// Front end: apply the site-wide settings an administrator allowed
+// ---------------------------------------------------------------------------
+
+if ( ! is_admin() ) {
+	cleo_safely(
+		function () {
+			Cleo_Site_Settings_Render::register();
+		}
+	);
+}
+
+// ---------------------------------------------------------------------------
 // Admin
 // ---------------------------------------------------------------------------
 
@@ -848,6 +892,18 @@ add_action(
 		cleo_safely(
 			function () {
 				Cleo_Settings::register();
+			}
+		);
+	}
+);
+
+// The SEO fields export: a JSON download for administrators (Settings → Cleo).
+add_action(
+	'admin_post_' . Cleo_Settings::EXPORT_ACTION,
+	function () {
+		cleo_safely(
+			function () {
+				Cleo_Settings::handle_seo_export();
 			}
 		);
 	}

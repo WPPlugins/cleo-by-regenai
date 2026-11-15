@@ -45,6 +45,10 @@ class Cleo_Capabilities {
 			'swiper_compat',
 			'seo_fields',
 			'llms_txt',
+			'robots_sitemap',
+			'xml_sitemap',
+			'canonical_link',
+			'favicon',
 		);
 	}
 
@@ -150,17 +154,27 @@ class Cleo_Capabilities {
 	 */
 	public static function evaluators(): array {
 		$none = array( __CLASS__, 'not_implemented' );
-		return array(
-			'cache_purge'           => array( 'Cleo_Cache_Purge', 'facts' ),
-			'elementor_document'    => array( 'Cleo_Elementor_Documents', 'facts' ),
-			'duplicate_draft'       => $none,
-			'faq_items'             => array( __CLASS__, 'faq_items_facts' ),
-			'resolve_url'           => array( __CLASS__, 'resolve_url_facts' ),
-			'smartslider_alt'       => array( __CLASS__, 'smartslider_alt_facts' ),
-			'term_description_html' => array( __CLASS__, 'term_description_facts' ),
-			'swiper_compat'         => $none,
-			'seo_fields'            => $none,
-			'llms_txt'              => array( __CLASS__, 'llms_txt' ),
+		// The four site-wide settings share one evaluator, keyed.
+		$site = array();
+		foreach ( Cleo_Site_Settings::keys() as $key ) {
+			$site[ $key ] = static function ( $env = array() ) use ( $key ) {
+				return Cleo_Site_Settings::facts( $key, is_array( $env ) ? $env : array() );
+			};
+		}
+		return array_merge(
+			array(
+				'cache_purge'           => array( 'Cleo_Cache_Purge', 'facts' ),
+				'elementor_document'    => array( 'Cleo_Elementor_Documents', 'facts' ),
+				'duplicate_draft'       => $none,
+				'faq_items'             => array( __CLASS__, 'faq_items_facts' ),
+				'resolve_url'           => array( __CLASS__, 'resolve_url_facts' ),
+				'smartslider_alt'       => array( __CLASS__, 'smartslider_alt_facts' ),
+				'term_description_html' => array( __CLASS__, 'term_description_facts' ),
+				'swiper_compat'         => $none,
+				'seo_fields'            => array( 'Cleo_SEO_Owners', 'facts' ),
+				'llms_txt'              => array( __CLASS__, 'llms_txt' ),
+			),
+			$site
 		);
 	}
 
@@ -274,7 +288,7 @@ class Cleo_Capabilities {
 	 * @param array  $env     Facts passed through to the key's evaluator.
 	 */
 	public static function feature( string $key, bool $enabled, array $env = array() ): array {
-		$evaluators = self::evaluators();
+		$evaluators = static::evaluators();
 		$facts      = isset( $evaluators[ $key ] ) ? call_user_func( $evaluators[ $key ], $env ) : self::not_implemented();
 		$reason     = self::reason( $facts, $enabled );
 		$checks     = array( 'implemented', 'dependency', 'version', 'api', 'owner', 'permission' );
@@ -289,7 +303,7 @@ class Cleo_Capabilities {
 			'reason'         => $reason,
 			'integrations'   => self::integrations( isset( $facts['integrations'] ) ? $facts['integrations'] : array() ),
 			// An object, not a list: an empty PHP array would encode as [].
-			'details'        => new stdClass(),
+			'details'        => isset( $facts['details'] ) ? (object) $facts['details'] : new stdClass(),
 		);
 	}
 

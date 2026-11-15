@@ -4,7 +4,7 @@ Tags: ai, analytics, crawlers, chatgpt, seo
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.4.0
+Stable tag: 1.6.0
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -81,7 +81,7 @@ blocks Application Passwords.
 
 = Remote helpers =
 
-Four optional helpers let CLEO make small, reversible changes on your site once
+Five optional helpers let CLEO make small, reversible changes on your site once
 you have connected it. **Every one is off until an administrator turns it on**
 under **Settings → Cleo → Remote helpers**, and only that screen can turn one
 on. Updating or connecting never switches one on. All of them use the same
@@ -110,6 +110,9 @@ for the same thing.
   plugins you already run to clear one page, a few URLs or the whole site, each
   through that plugin's own documented function. It reads nothing and stores
   nothing in a cache plugin's settings.
+* **Change SEO titles, descriptions and canonical links**
+  (`/wp-json/cleo-wp/v1/seo/posts/{id}`, `/seo/terms/{taxonomy}/{id}` and
+  `/seo/home`). Described in the next section.
 
 Two more routes only report: `/wp-json/cleo-wp/v1/capabilities` (described
 above) and `/wp-json/cleo-wp/v1/changes/{id}`, which shows one change CLEO made
@@ -119,7 +122,7 @@ and works with the helper off.
 in a table the plugin creates, with the values before and after. They stay on
 your site and are not sent anywhere by the plugin. **Settings → Cleo → CLEO
 changes** lists them, shows who made each one, and has an Undo button on the
-ones that can be undone (descriptions and Elementor content). Undo is refused
+ones that can be undone (descriptions, Elementor content, SEO fields and site-wide settings). Undo is refused
 if the page has changed since, so it never overwrites someone else's edit.
 **A cache purge cannot be undone**, because there is nothing to put back. You
 can clear the recorded values at any time; CLEO keeps only what it needs to
@@ -127,9 +130,50 @@ avoid repeating a change.
 
 **If your plan or trial ends.** Values CLEO already changed stay as they are.
 Nothing is reverted, and you can still open the CLEO changes screen and undo.
-**Deactivating the plugin changes nothing your visitors see**: the pages,
-descriptions and styles stay exactly as they were. The helpers simply stop
-answering.
+**Deactivating the plugin leaves what the remote helpers changed exactly as it
+was**: the pages, descriptions and styles stay as they were, and the helpers
+simply stop answering. Site-wide settings (below) are the exception: they stop
+when you deactivate the plugin, and come back when you reactivate it.
+Uninstalling removes them.
+
+= SEO titles, descriptions and canonical links =
+
+With the switch "Let CLEO change SEO titles, descriptions and canonical links"
+on, CLEO can change three fields on a post, a page, a category or tag archive
+and the home page: the **SEO title**, the **meta description** and the
+**canonical link**. Nothing else on the page changes, and the page's text is
+never read or sent. The Posts page and the WooCommerce shop page are left
+alone, because they show a list of posts or products rather than the page.
+
+* **The values go into your SEO plugin's own fields.** With Yoast SEO, Rank
+  Math, All in One SEO, SEOPress or The SEO Framework active, CLEO writes into
+  that plugin's fields for the page, exactly as if you had typed them there,
+  and that plugin prints them. CLEO prints nothing itself. **Settings → Cleo →
+  SEO fields** shows the plugin it found and which fields it can change where.
+* **Only one SEO plugin at a time.** If two are active, CLEO changes nothing
+  until only one is. A version of an SEO plugin CLEO has not been tested with
+  is left alone, and so is SEOPress while its Titles module is switched off.
+* **With no SEO plugin active**, CLEO stores the values on your site and prints
+  one title, one meta description and one canonical link itself. The title is
+  printed only when your theme supports it: block themes always do, and a
+  classic theme must declare title-tag support. These values stop being
+  printed if you deactivate this plugin, and start again when you reactivate
+  it.
+* **Canonical links** may point at this site. To let CLEO point one at another
+  site, add that site's hostname under **Settings → Cleo → SEO fields**. The
+  list is empty until you add to it, and only that screen can change it.
+* **What is sent to CLEO.** When CLEO reads or changes a field, your site
+  answers with which page it is (its type and ID), its address, the field's
+  old and new value, a fingerprint (hash) of each value and the receipt of the
+  change. Page content is not sent.
+* **History, undo and export.** Each change is listed under **CLEO changes**
+  with its old and new value, and Undo puts the old value back unless someone
+  has changed the field since. **SEO fields** has an **Export JSON** button that
+  downloads the values CLEO stored itself, to keep a copy on your computer.
+* **When your CLEO plan ends**, the values keep working as they are. Nothing is
+  reverted.
+* Better titles and descriptions can help people choose your page in search
+  results, but no plugin can promise rankings or traffic, and this one does not.
 
 **Caching plugins.** The plugin only calls the cache plugins listed here, and
 each only through its documented function:
@@ -149,11 +193,55 @@ each only through its documented function:
 When no supported cache plugin is active the purge helper reports that, and
 does nothing.
 
-**No new third party.** The helpers add no service, no outgoing request and no
+**No new third party.** The helpers and site-wide settings add no service, no outgoing request and no
 script. They are routes on your own site that CLEO calls, so the hosts in
 **External services** are unchanged. The only thing the helpers add to what
-CLEO can see is the content of what you switch on: Elementor layout and text, and
-category and tag descriptions.
+CLEO can see is the content of what you switch on: Elementor layout and text,
+category and tag descriptions, and SEO titles, descriptions and canonical links.
+
+= Site-wide settings =
+
+Four more optional settings let CLEO fix small things that affect your whole
+site. **Every one is off until an administrator ticks it** under **Settings →
+Cleo → Site-wide settings**, and only that screen can tick it. Updating or
+connecting never switches one on, and CLEO's servers cannot switch one on.
+
+* **Add your sitemap's address to robots.txt.** Uses WordPress's `robots_txt`
+  filter to add one `Sitemap:` line to the robots.txt WordPress serves, and only
+  when there is no `Sitemap:` line already. CLEO picks the address from three
+  fixed paths on your own site (`/wp-sitemap.xml`, `/sitemap_index.xml`,
+  `/sitemap.xml`).
+* **Switch WordPress's built-in XML sitemap back on.** Uses the
+  `wp_sitemaps_enabled` filter, only on a site that shows itself to search
+  engines.
+* **Put back WordPress's standard canonical link.** When your theme has removed
+  it and no SEO plugin is active, hooks WordPress's own `rel_canonical`
+  function back on `wp_head`.
+* **Put back the link to your site icon.** When your theme has removed it and
+  you have chosen an icon, hooks WordPress's own `wp_site_icon` function back
+  on `wp_head`.
+
+What these settings never do: write robots.txt or any other file, add or remove
+a crawl rule, change "Discourage search engines from indexing this site", send
+a response header, print a canonical or icon link of their own, or change
+another plugin's settings. They step aside when something else already manages
+the same thing: a real robots.txt file, a site in a subfolder, plain permalinks,
+an SEO plugin or Jetpack's sitemaps. **Settings → Cleo → Site-wide settings**
+says which, in plain words.
+
+* **What is sent to CLEO.** Nothing new. The routes
+  (`/wp-json/cleo-wp/v1/site-settings/{setting}`) return the stored value and
+  its fingerprint (hash) to a connected administrator. The record of changes
+  stays on your site.
+* **History and undo.** Each change is listed under **CLEO changes** with Undo,
+  and each setting CLEO has changed has a **Turn off** button on the settings
+  screen that works even when CLEO is disconnected.
+* **When your CLEO plan ends**, the values keep working as they are.
+* **Deactivating** the plugin stops all four at once. They come back if you
+  reactivate it. **Uninstalling** removes the stored values.
+* Fixing these things can help search engines and AI systems find and read your
+  pages, but no plugin can promise rankings, traffic or citations, and this one
+  does not.
 
 = Built not to break your site =
 
@@ -245,8 +333,10 @@ https://regencleo.ai/privacy.
 **What the plugin itself never sends:** cookies, form contents, post bodies,
 usernames, passwords, email addresses, comment text, or page content. The
 remote helpers are different and optional: with the Elementor switch on, CLEO
-can ask your site for a page's stored Elementor layout and text, and with the
-description switch on, for a category or tag description. Those are requests to
+can ask your site for a page's stored Elementor layout and text, with the
+description switch on, for a category or tag description, and with the SEO
+switch on, for a page's SEO title, meta description and canonical link (never
+its content). Those are requests to
 your site, not from it, and they answer only for a connected user. Forms are
 handled by the visitor tag in your visitors' browsers, described below. Requests to
 /wp-admin, /wp-login.php, /wp-json, /wp-cron.php and /xmlrpc.php are excluded
@@ -326,8 +416,10 @@ before step 4.
 The remote helper switches control only this plugin's own routes. Every remote
 helper is off after an install, an update and a connection, and only an
 administrator on **Settings → Cleo → Remote helpers** can turn one on or off.
-Each change made through a helper is listed under **CLEO changes**, and most can
-be undone there.
+The four site-wide settings work the same way under **Settings → Cleo →
+Site-wide settings**: each is off until an administrator ticks it, and CLEO's
+servers cannot tick it. Each change made through a helper or a site-wide
+setting is listed under **CLEO changes**, and most can be undone there.
 
 Connecting CLEO also uses an Application Password. Until you revoke it (on the
 user's profile, under **Application Passwords**), CLEO can make any change that
@@ -336,8 +428,20 @@ say. Changes CLEO makes that way are not listed under **CLEO changes**.
 
 = What if I deactivate the plugin after CLEO has made changes? =
 
-The changes stay, exactly as saved, and visitors see no difference. The helpers
-stop answering. Reactivating restores the screen and the Undo buttons.
+What the remote helpers changed stays, exactly as saved, and visitors see no
+difference. The helpers stop answering. Reactivating restores the screen and the
+Undo buttons. Two exceptions, both kept and back when you reactivate the plugin:
+SEO titles, descriptions and canonical links CLEO printed itself, because no SEO
+plugin was active, are not printed while the plugin is deactivated, and the
+site-wide settings (the sitemap line in robots.txt, the XML sitemap, the
+canonical link and the site icon link) stop applying.
+
+= Which SEO plugins does CLEO work with? =
+
+Yoast SEO, Rank Math, All in One SEO, SEOPress and The SEO Framework, one at a
+time, in the versions CLEO has been tested with. **Settings → Cleo → SEO
+fields** says which one it found and what it can change. With none of them
+active, CLEO prints the values itself.
 
 = Does uninstalling the plugin disconnect CLEO? =
 
@@ -388,10 +492,14 @@ your Cleo account says. Leadpipe stays off until you turn it on.
 
 = How do I remove it completely? =
 
-Deactivating stops all collection. Deleting the plugin removes its database
-tables (the queue and the record of CLEO's changes), its settings, its helper
-switches and its scheduled task on every site of a network, leaving nothing of
-the plugin behind. Pages and descriptions CLEO changed are left as they are. It does not delete users, posts or Application
+Deactivating stops all collection and keeps everything. Deleting the plugin
+removes its database tables (the queue and the record of CLEO's changes), its
+settings, its helper switches, its scheduled task, the site-wide settings it
+stored, and the SEO titles, descriptions and canonical links CLEO stored itself, on every site of a
+network, leaving nothing of the plugin behind. Use **Export JSON** under
+**Settings → Cleo → SEO fields** first if you want a copy of those values.
+Values CLEO wrote into an SEO plugin's own fields belong to that plugin and
+stay. Pages and descriptions CLEO changed are left as they are. It does not delete users, posts or Application
 Passwords; revoke CLEO's Application Password under **Users → Profile →
 Application Passwords**.
 
@@ -403,6 +511,23 @@ Application Passwords**.
    indexing and training.
 
 == Changelog ==
+
+= 1.6.0 =
+* New optional Site-wide settings panel under Settings → Cleo, with four switches that are off until an administrator ticks them: add your sitemap's address to robots.txt, switch WordPress's built-in XML sitemap back on, put back WordPress's standard canonical link, and put back the link to your site icon.
+* The plugin only uses WordPress's own hooks and functions for these. It never writes robots.txt or any file, never changes crawl rules or "Discourage search engines", never sends a header, never prints a canonical or icon link of its own and never changes another plugin's settings.
+* A setting steps aside when something else manages the same thing: a real robots.txt file, a site in a subfolder, plain permalinks, an SEO plugin or Jetpack's sitemaps.
+* Every change is listed under CLEO changes with Undo, and each setting CLEO has changed has a Turn off button on the settings screen.
+* Site-wide settings stop when you deactivate the plugin and come back when you reactivate it. Uninstalling removes them.
+* CLEO receives nothing new. No new outgoing request, script or third party.
+
+= 1.5.0 =
+* New optional switch under Settings → Cleo → Remote helpers: let CLEO change SEO titles, meta descriptions and canonical links on posts, pages (not the Posts page or the shop page), category and tag archives and the home page. It is off until an administrator turns it on, and updating turns nothing on.
+* Values go into the active SEO plugin's own fields (Yoast SEO, Rank Math, All in One SEO, SEOPress or The SEO Framework), and that plugin prints them. With two SEO plugins active, CLEO changes nothing.
+* With no SEO plugin active, CLEO stores the values and prints one title (when your theme supports it: block themes always, classic themes with title-tag support), one description and one canonical link itself, only while the plugin is active.
+* New SEO fields panel: the SEO plugin found and what CLEO can change through it, the hosts a canonical link may point to (none outside your site until you add them), and an Export JSON button for the values CLEO stored itself.
+* Every SEO change is listed under CLEO changes, with Undo.
+* CLEO receives the page's type, ID and address and the old and new values with their fingerprints, never the page's content. No new outgoing request, script or third party.
+* Uninstalling also removes the values CLEO stored itself and the canonical hosts list. Values in an SEO plugin's own fields stay.
 
 = 1.4.0 =
 * New: serve /llms.txt and /llms-full.txt from the text you publish in CLEO, with no file in your site's root folder. Off until you turn it on under Settings → Cleo.
@@ -444,6 +569,12 @@ Application Passwords**.
 * Visitor tag installation with automatic custom-domain support.
 
 == Upgrade Notice ==
+
+= 1.6.0 =
+Adds four optional site-wide settings (sitemap line in robots.txt, XML sitemap, canonical link, site icon link). All are off until you tick them; nothing changes by updating.
+
+= 1.5.0 =
+Adds an optional switch to let CLEO change SEO titles, descriptions and canonical links through your SEO plugin. It is off until you turn it on; nothing changes by updating.
 
 = 1.4.0 =
 Adds optional llms.txt serving from CLEO. Nothing changes until you turn it on under Settings → Cleo.

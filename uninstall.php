@@ -57,6 +57,28 @@ function cleo_by_regenai_uninstall_blog() {
 		'cleo_llms_sync',
 		'cleo_llms_rules',
 	);
+
+	// SEO fields (1.5.0): the values CLEO stored itself while no SEO plugin was
+	// active. Each delete_metadata() call with $delete_all removes one key from
+	// every post or term in one statement, so there is no per-object loop to
+	// bound. Values CLEO wrote into an SEO plugin's own fields belong to that
+	// plugin and stay, and nothing in Code Snippets is touched.
+	foreach ( array( 'post', 'term' ) as $type ) {
+		foreach ( array( 'title', 'description', 'canonical' ) as $field ) {
+			delete_metadata( $type, 0, '_cleo_seo_' . $field, '', true );
+		}
+	}
+	$options[] = 'cleo_seo_home';
+	$options[] = 'cleo_seo_canonical_hosts';
+
+	// Site-wide settings (1.6.0): the stored values only. The core options
+	// they act on (blog_public, the site icon) and every other plugin's data
+	// were never written by CLEO and stay.
+	$options[] = 'cleo_site_robots_sitemap';
+	$options[] = 'cleo_site_xml_sitemap';
+	$options[] = 'cleo_site_canonical_link';
+	$options[] = 'cleo_site_favicon';
+
 	foreach ( $options as $option ) {
 		delete_option( $option );
 	}

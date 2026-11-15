@@ -247,7 +247,7 @@ class Cleo_Changes_Screen {
 			return;
 		}
 		if ( 'partial' === $state ) {
-			echo '<p>' . esc_html__( 'Some changes did not save. Undo it, or edit the page in WordPress.', 'cleo-by-regenai' ) . '</p>';
+			echo '<p>' . esc_html__( 'Some changes did not save. Undo it, or clear history to let CLEO change this page again.', 'cleo-by-regenai' ) . '</p>';
 		}
 		?>
 		<form method="post">
@@ -269,6 +269,21 @@ class Cleo_Changes_Screen {
 			case 'cache_purge':
 				$label = __( 'Cache purge', 'cleo-by-regenai' );
 				break;
+			case 'seo_fields':
+				$label = __( 'SEO fields', 'cleo-by-regenai' );
+				break;
+			case 'robots_sitemap':
+				$label = __( 'Sitemap line in robots.txt', 'cleo-by-regenai' );
+				break;
+			case 'xml_sitemap':
+				$label = __( 'WordPress XML sitemap', 'cleo-by-regenai' );
+				break;
+			case 'canonical_link':
+				$label = __( 'Standard canonical link', 'cleo-by-regenai' );
+				break;
+			case 'favicon':
+				$label = __( 'Site icon link', 'cleo-by-regenai' );
+				break;
 			default:
 				$label = $item['feature'];
 		}
@@ -279,8 +294,11 @@ class Cleo_Changes_Screen {
 		);
 	}
 
-	/** "Category 12", "Page 42" or "Site" from a receipt's target. */
+	/** "Category 12", "Page 42", "Home page" or "Site" from a receipt's target. */
 	private static function object_label( array $target ): string {
+		if ( 'home' === $target['kind'] ) {
+			return __( 'Home page', 'cleo-by-regenai' );
+		}
 		if ( empty( $target['id'] ) ) {
 			return __( 'Site', 'cleo-by-regenai' );
 		}

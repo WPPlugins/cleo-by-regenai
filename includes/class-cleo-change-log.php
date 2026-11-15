@@ -35,6 +35,11 @@ class Cleo_Change_Log {
 		'term_description_html' => 'Cleo_Term_Description',
 		'elementor_document'    => 'Cleo_Elementor_Documents',
 		'cache_purge'           => 'Cleo_Cache_Purge',
+		'seo_fields'            => 'Cleo_SEO_Change',
+		'robots_sitemap'        => 'Cleo_Site_Setting_Change',
+		'xml_sitemap'           => 'Cleo_Site_Setting_Change',
+		'canonical_link'        => 'Cleo_Site_Setting_Change',
+		'favicon'               => 'Cleo_Site_Setting_Change',
 	);
 
 	/** States read_back() may report. Anything else is stored as partial. */
@@ -134,7 +139,10 @@ class Cleo_Change_Log {
 	 * @param array               $op      feature, operation_id, request_hash,
 	 *                                     target {kind, id, subtype}, source
 	 *                                     (remote|local, default remote), lock
-	 *                                     (default true), undo_of (default null).
+	 *                                     (default true), undo_of (default null),
+	 *                                     extra_lock (optional string; a second
+	 *                                     lock taken after the target's, for a
+	 *                                     resource shared by many targets).
 	 * @param Cleo_Change_Adapter $adapter The feature's adapter for this request.
 	 * @return array|WP_Error The public receipt plus `http_status`, or the error
 	 *                        to return (data.operation_id always set).
@@ -154,13 +162,24 @@ class Cleo_Change_Log {
 			return Cleo_REST::error( 'cleo_locked', 423, array( 'operation_id' => $op['operation_id'] ) );
 		}
 
+		$extra = isset( $op['extra_lock'] ) && '' !== (string) $op['extra_lock']
+			? 'cleo_' . sha1( get_current_blog_id() . '|' . $op['extra_lock'] )
+			: null;
+
 		try {
+			if ( null !== $extra && ! self::acquire( $extra ) ) {
+				$extra = null; // Not ours: never release it.
+				return Cleo_REST::error( 'cleo_locked', 423, array( 'operation_id' => $op['operation_id'] ) );
+			}
 			$result = cleo_safely(
 				function () use ( $op, $adapter ) {
 					return self::run_locked( $op, $adapter );
 				}
 			);
 		} finally {
+			if ( null !== $extra ) {
+				self::release( $extra );
+			}
 			if ( null !== $lock ) {
 				self::release( $lock );
 			}
@@ -243,6 +262,8 @@ class Cleo_Change_Log {
 				'target'       => $original['target'],
 				'source'       => $source,
 				'undo_of'      => $operation_id,
+				// The shared resource the forward write locked, when the adapter names one.
+				'extra_lock'   => method_exists( $adapter, 'extra_lock' ) ? $adapter->extra_lock() : null,
 			),
 			$adapter
 		);
@@ -403,6 +424,19 @@ class Cleo_Change_Log {
 			return self::result( $row );
 		}
 
+		// A half-written target takes no new write until it is undone. Undo itself
+		// is how it gets out, so it is exempt.
+		if ( null === $op['undo_of'] && self::target_is_partial( $op ) ) {
+			return Cleo_REST::error(
+				'cleo_stale_value',
+				409,
+				array(
+					'reason'       => 'partial',
+					'operation_id' => $op['operation_id'],
+				)
+			);
+		}
+
 		$expected = $adapter->check_expected();
 		if ( is_wp_error( $expected ) ) {
 			$row = array_merge( self::new_row( $op ), self::rejected_columns( $expected ) );
@@ -427,6 +461,29 @@ class Cleo_Change_Log {
 
 		$read = $adapter->read_back();
 		return self::result( self::settle( $row, $read, self::READ_BACK_STATES ), ! empty( $read['created'] ) );
+	}
+
+	/**
+	 * Whether any receipt for the target is partial, not yet undone and still
+	 * undoable. Later rejected receipts (a refused undo) do not resolve it.
+	 * Clearing history is the admin's way to release the target: a partial
+	 * with no before left can never be undone, so it no longer blocks.
+	 */
+	private static function target_is_partial( array $op ): bool {
+		global $wpdb;
+		$table  = self::table();
+		$target = $op['target'];
+		$sql    = "SELECT * FROM {$table} WHERE feature = %s AND target_kind = %s AND state = %s";
+		$args   = array( $op['feature'], $target['kind'], 'partial' );
+		if ( isset( $target['id'] ) ) {
+			$sql   .= ' AND target_id = %s';
+			$args[] = (string) $target['id'];
+		} else {
+			$sql .= ' AND target_id IS NULL';
+		}
+		$sql .= ' AND undone_by IS NULL AND before_json IS NOT NULL LIMIT 1';
+		$rows = $wpdb->get_results( $wpdb->prepare( $sql, $args ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- fixed fragments; every value is a placeholder.
+		return is_array( $rows ) && ! empty( $rows );
 	}
 
 	/** A new receipt row in state prepared, before/after empty. */

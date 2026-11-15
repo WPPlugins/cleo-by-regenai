@@ -19,7 +19,8 @@ class Cleo_Schema {
 	 *
 	 * Supported: type (object, array, integer, string, boolean, null),
 	 * properties, required, additionalProperties (always false for objects),
-	 * items, minimum, minItems, maxItems, uniqueItems, pattern (without
+	 * items, minimum, minItems, maxItems, minProperties, maxProperties,
+	 * uniqueItems, pattern (without
 	 * delimiters), maxLength, enum, oneOf (exactly one match) and nullable.
 	 *
 	 * @param mixed  $value   Decoded JSON value.
@@ -123,6 +124,10 @@ class Cleo_Schema {
 
 	private static function validate_object( $value, array $schema, string $pointer ) {
 		$properties = isset( $schema['properties'] ) ? $schema['properties'] : array();
+		if ( ( isset( $schema['minProperties'] ) && count( $value ) < $schema['minProperties'] )
+			|| ( isset( $schema['maxProperties'] ) && count( $value ) > $schema['maxProperties'] ) ) {
+			return self::fail( $pointer );
+		}
 		foreach ( $value as $key => $_ ) {
 			if ( ! isset( $properties[ $key ] ) ) {
 				return self::fail( $pointer . '/' . self::escape( (string) $key ) );
