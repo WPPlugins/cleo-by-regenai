@@ -35,6 +35,7 @@ class Cleo_Elementor_Validator {
 		'image'       => array( 'image', 'caption', 'link' ),
 		'button'      => array( 'text', 'link' ),
 		'html'        => array( 'html' ),
+		'icon-list'   => array( 'icon_list' ),
 	);
 
 	/**
@@ -492,6 +493,8 @@ class Cleo_Elementor_Validator {
 				return in_array( $value, self::HEADER_SIZES, true );
 			case 'link':
 				return self::link_ok( $value, $prior );
+			case 'icon_list':
+				return self::icon_list_ok( $value, $prior );
 			case 'image':
 				return self::has_keys( $value, array( 'id', 'url', 'alt' ) )
 					&& is_int( $value['id'] ) && $value['id'] >= 1
@@ -543,6 +546,45 @@ class Cleo_Elementor_Validator {
 		ksort( $value );
 		ksort( $prior );
 		return $value === $prior;
+	}
+
+	/**
+	 * An icon list may change only its items' links: the same items in the same
+	 * order, each identical but for a link that passes link_ok(). A link's url
+	 * may also become "" (Orbit removing a dead link). An item without a stored
+	 * link may not gain one, and a list with no stored list (a new widget) fails.
+	 *
+	 * @param mixed $value New icon_list.
+	 * @param mixed $prior Stored icon_list, or null.
+	 */
+	private static function icon_list_ok( $value, $prior ): bool {
+		if ( ! is_array( $value ) || ! is_array( $prior ) || ! self::is_list( $value ) || ! self::is_list( $prior ) || count( $value ) !== count( $prior ) ) {
+			return false;
+		}
+		foreach ( $prior as $i => $old ) {
+			$new = $value[ $i ];
+			if ( ! is_array( $new ) || ! is_array( $old ) ) {
+				return false;
+			}
+			$new_link = array_key_exists( 'link', $new ) ? $new['link'] : null;
+			$old_link = array_key_exists( 'link', $old ) ? $old['link'] : null;
+			$both     = array_key_exists( 'link', $new ) === array_key_exists( 'link', $old );
+			unset( $new['link'], $old['link'] );
+			if ( $new !== $old || ! $both ) {
+				return false;
+			}
+			if ( $new_link === $old_link ) {
+				continue;
+			}
+			// A url of exactly "" removes the link: check the rest as if it were a valid address.
+			$probe = is_array( $new_link ) && isset( $new_link['url'] ) && '' === $new_link['url']
+				? array_merge( $new_link, array( 'url' => 'https://example.com/' ) )
+				: $new_link;
+			if ( ! self::link_ok( $probe, $old_link ) ) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/**

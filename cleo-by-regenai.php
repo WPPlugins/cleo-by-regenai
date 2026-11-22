@@ -4,7 +4,7 @@
  * Description:  Installs the Cleo visitor tag and reports AI crawler activity
  *               (ChatGPT, Claude, Perplexity, Gemini) back to your Cleo GEO
  *               dashboard. One key, no code changes.
- * Version:      1.6.0
+ * Version:      1.6.1
  * Requires at least: 6.0
  * Requires PHP: 7.4
  * Author:       Regenerative AI
@@ -56,7 +56,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'CLEO_WP_VERSION', '1.6.0' );
+define( 'CLEO_WP_VERSION', '1.6.1' );
 // CLEO's Application Password identifier. Core stores it with each password a
 // CLEO user approves, which is how the Connection panel finds them.
 define( 'CLEO_APP_ID', '9bd4fcea-b9f8-54f3-bf49-7f76be31d2cb' );

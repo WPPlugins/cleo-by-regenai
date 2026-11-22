@@ -4,7 +4,7 @@ Tags: ai, analytics, crawlers, chatgpt, seo
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.6.0
+Stable tag: 1.6.1
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -512,6 +512,9 @@ Application Passwords**.
 
 == Changelog ==
 
+= 1.6.1 =
+* Orbit can now fix a link in an Elementor icon list, such as a list in a shared footer template. Only the link's address can change.
+
 = 1.6.0 =
 * New optional Site-wide settings panel under Settings → Cleo, with four switches that are off until an administrator ticks them: add your sitemap's address to robots.txt, switch WordPress's built-in XML sitemap back on, put back WordPress's standard canonical link, and put back the link to your site icon.
 * The plugin only uses WordPress's own hooks and functions for these. It never writes robots.txt or any file, never changes crawl rules or "Discourage search engines", never sends a header, never prints a canonical or icon link of its own and never changes another plugin's settings.
@@ -569,6 +572,9 @@ Application Passwords**.
 * Visitor tag installation with automatic custom-domain support.
 
 == Upgrade Notice ==
+
+= 1.6.1 =
+Orbit can now fix a link in an Elementor icon list. Only the link's address can change.
 
 = 1.6.0 =
 Adds four optional site-wide settings (sitemap line in robots.txt, XML sitemap, canonical link, site icon link). All are off until you tick them; nothing changes by updating.

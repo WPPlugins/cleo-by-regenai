@@ -129,6 +129,7 @@ class Cleo_Elementor_Documents implements Cleo_Change_Adapter {
 			'owner'        => true,
 			'permission'   => true,
 			'integrations' => $integrations,
+			'details'      => array( 'link_widgets' => array( 'heading', 'image', 'button', 'icon-list' ) ),
 		);
 	}
 
