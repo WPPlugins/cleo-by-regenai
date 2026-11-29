@@ -204,6 +204,7 @@ class Cleo_REST {
 						'blog_id'           => get_current_blog_id(),
 						'multisite'         => is_multisite(),
 						'llms_owner'        => Cleo_Llms::owner( Cleo_Llms::detect_env() ),
+						'markdown_state'    => Cleo_Markdown::state( Cleo_Markdown::detect_env() ),
 					)
 				);
 				$response = new WP_REST_Response( $body, 200 );

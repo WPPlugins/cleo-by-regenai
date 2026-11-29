@@ -34,9 +34,17 @@ class Cleo_Site_Settings_Render {
 	 */
 	const HEAD_PRIORITY = 1;
 
+	/**
+	 * After the default 10: the setting exists to switch core's sitemaps back on
+	 * after a theme or snippet answered false there. Sitemap and SEO plugins are
+	 * stepped around by their conflict tokens instead, and a filter after 20
+	 * still wins.
+	 */
+	const SITEMAPS_PRIORITY = 20;
+
 	public static function register(): void {
 		add_filter( 'robots_txt', array( __CLASS__, 'filter_robots' ), self::ROBOTS_PRIORITY, 2 );
-		add_filter( 'wp_sitemaps_enabled', array( __CLASS__, 'filter_sitemaps' ), 20 );
+		add_filter( 'wp_sitemaps_enabled', array( __CLASS__, 'filter_sitemaps' ), self::SITEMAPS_PRIORITY );
 		add_action( 'wp_head', array( __CLASS__, 'hook_canonical' ), self::HEAD_PRIORITY );
 		add_action( 'wp_head', array( __CLASS__, 'hook_icon' ), self::HEAD_PRIORITY );
 	}
@@ -76,8 +84,9 @@ class Cleo_Site_Settings_Render {
 
 	/**
 	 * What wp_sitemaps_enabled answers. True only for a stored value with no
-	 * SEO plugin or Jetpack sitemaps and a public site; otherwise exactly what
-	 * it was given, so a later filter that answers false still wins.
+	 * SEO or sitemap plugin and a public site; otherwise exactly what it was
+	 * given, so a detected sitemap or SEO plugin's false stands. It runs at
+	 * SITEMAPS_PRIORITY, so a filter after it still wins.
 	 *
 	 * @param mixed      $enabled The value so far.
 	 * @param array|null $value   The stored xml_sitemap value.

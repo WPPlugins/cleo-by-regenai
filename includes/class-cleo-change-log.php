@@ -108,8 +108,8 @@ class Cleo_Change_Log {
 
 	/**
 	 * Create or upgrade this blog's table, then record the schema version so
-	 * cleo_maybe_upgrade_db() stops calling. Autoloaded: that check reads it on
-	 * every request.
+	 * Cleo_Lifecycle::maybe_upgrade_db() stops calling. Autoloaded: that check
+	 * reads it on every request.
 	 */
 	public static function maybe_install(): void {
 		global $wpdb;

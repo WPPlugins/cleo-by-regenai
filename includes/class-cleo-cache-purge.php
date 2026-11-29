@@ -15,7 +15,7 @@ defined( 'ABSPATH' ) || exit;
 
 class Cleo_Cache_Purge implements Cleo_Change_Adapter {
 
-	/** Detection order; also the order the plugins are asked in. */
+	/** Every adapter id. detected() sorts by id, so plugins are asked in id order. */
 	const ADAPTERS = array(
 		'litespeed_cache',
 		'wp_rocket',
@@ -25,7 +25,27 @@ class Cleo_Cache_Purge implements Cleo_Change_Adapter {
 		'sg_optimizer',
 		'cloudflare',
 		'hostinger_tools',
+		'breeze',
+		'cache_enabler',
+		'flyingpress',
+		'hummingbird',
+		'nginx_helper',
+		'wp_optimize',
 	);
+
+	/*
+	 * Cloudflare's loader applies cloudflare_purge_url_actions and
+	 * cloudflare_purge_everything_actions once, while its file loads, and hooks
+	 * each action name in them to its purge: a post's URLs for the first, the
+	 * zone for the second. CLEO adds these two from its own file load, which
+	 * reaches Cloudflare only when CLEO loaded first (WordPress keeps
+	 * active_plugins sorted, so usually it does). When Cloudflare loaded first
+	 * (network-activated, or an unsorted list), CLEO calls the same two methods
+	 * on the Hooks object Cloudflare's loader leaves in $cloudflareHooks.
+	 * Cloudflare does not purge on meta changes, so SEO field writes need this.
+	 */
+	const CLOUDFLARE_POSTS_ACTION = 'cleo_cloudflare_purge_posts';
+	const CLOUDFLARE_ALL_ACTION   = 'cleo_cloudflare_purge_everything';
 
 	/** Targeted purges (posts, urls) per blog per TARGETED_WINDOW seconds. */
 	const TARGETED_LIMIT  = 60;
@@ -91,10 +111,31 @@ class Cleo_Cache_Purge implements Cleo_Change_Adapter {
 			$found[] = self::entry( 'sg_optimizer', null, true );
 		}
 		if ( defined( 'CLOUDFLARE_PLUGIN_DIR' ) || class_exists( 'Cloudflare\\APO\\WordPress\\Hooks', false ) ) {
-			$found[] = self::entry( 'cloudflare', null, false );
+			$found[] = self::entry( 'cloudflare', null, self::hooked( self::CLOUDFLARE_POSTS_ACTION ) || null !== self::cloudflare_hooks() );
 		}
 		if ( defined( 'HOSTINGER_WORDPRESS_PLUGIN_VERSION' ) ) {
 			$found[] = self::entry( 'hostinger_tools', constant( 'HOSTINGER_WORDPRESS_PLUGIN_VERSION' ), false );
+		}
+		if ( defined( 'BREEZE_VERSION' ) ) {
+			// Breeze registers its purge action only while its page cache is on.
+			$found[] = self::entry( 'breeze', constant( 'BREEZE_VERSION' ), self::hooked( 'purge_post_cache' ) );
+		}
+		if ( defined( 'CACHE_ENABLER_VERSION' ) ) {
+			$found[] = self::entry( 'cache_enabler', constant( 'CACHE_ENABLER_VERSION' ), true );
+		}
+		if ( class_exists( 'FlyingPress\\Purge' ) ) {
+			$found[] = self::entry( 'flyingpress', defined( 'FLYING_PRESS_VERSION' ) ? constant( 'FLYING_PRESS_VERSION' ) : null, true );
+		}
+		if ( defined( 'WPHB_VERSION' ) ) {
+			// Hummingbird registers its purge action only while its page cache module is on.
+			$found[] = self::entry( 'hummingbird', constant( 'WPHB_VERSION' ), self::hooked( 'wphb_clear_page_cache' ) );
+		}
+		if ( class_exists( 'Nginx_Helper', false ) ) {
+			$found[] = self::entry( 'nginx_helper', defined( 'NGINX_HELPER_VERSION' ) ? constant( 'NGINX_HELPER_VERSION' ) : null, true );
+		}
+		if ( class_exists( 'WPO_Page_Cache', false ) ) {
+			// Most WP-Optimize installs have its page cache off: then there is nothing to purge.
+			$found[] = self::entry( 'wp_optimize', defined( 'WPO_VERSION' ) ? constant( 'WPO_VERSION' ) : null, self::wp_optimize_cache_on() );
 		}
 		usort(
 			$found,
@@ -243,9 +284,140 @@ class Cleo_Cache_Purge implements Cleo_Change_Adapter {
 				// An empty argument would purge more than the page, so never pass one.
 				$url = 'post' === $scope ? self::permalink( (int) $item ) : (string) $item;
 				return '' !== $url && self::invoke( 'sg_cachepress_purge_cache', array( $url ) );
+
+			case 'cloudflare':
+				if ( 'site' === $scope ) {
+					return self::fire( self::CLOUDFLARE_ALL_ACTION ) || self::cloudflare_call( 'purgeCacheEverything', array() );
+				}
+				$id = 'post' === $scope ? (int) $item : self::post_for_url( (string) $item );
+				return $id > 0 && ( self::fire( self::CLOUDFLARE_POSTS_ACTION, $id ) || self::cloudflare_call( 'purgeCacheByRelevantURLs', array( $id ) ) );
+
+			case 'breeze':
+				if ( 'site' === $scope ) {
+					return self::fire( 'breeze_clear_all_cache' );
+				}
+				// Breeze has no public purge by URL, so a URL goes by the post behind it.
+				$id = 'post' === $scope ? (int) $item : self::post_for_url( (string) $item );
+				return $id > 0 && self::fire( 'purge_post_cache', $id );
+
+			case 'cache_enabler':
+				if ( 'post' === $scope ) {
+					return self::fire( 'cache_enabler_clear_page_cache_by_post', $item );
+				}
+				if ( 'url' === $scope ) {
+					return self::fire( 'cache_enabler_clear_page_cache_by_url', $item );
+				}
+				return self::fire( 'cache_enabler_clear_complete_cache' );
+
+			case 'flyingpress':
+				if ( 'site' === $scope ) {
+					// HTML pages only: purge_everything() would also drop its CSS, JS and fonts.
+					return self::invoke_static( 'FlyingPress\\Purge', 'purge_pages', array() );
+				}
+				$url = 'post' === $scope ? self::permalink( (int) $item ) : (string) $item;
+				return '' !== $url && self::invoke_static( 'FlyingPress\\Purge', 'purge_urls', array( array( $url ) ) );
+
+			case 'hummingbird':
+				if ( 'site' === $scope ) {
+					return self::fire( 'wphb_clear_page_cache' );
+				}
+				$id = 'post' === $scope ? (int) $item : self::post_for_url( (string) $item );
+				return $id > 0 && self::fire( 'wphb_clear_page_cache', $id );
+
+			case 'nginx_helper':
+				// Only its purge-everything action is public.
+				return 'site' === $scope && self::fire( 'rt_nginx_helper_purge_all' );
+
+			case 'wp_optimize':
+				if ( 'post' === $scope ) {
+					return self::invoke_static( 'WPO_Page_Cache', 'delete_single_post_cache', array( $item ) );
+				}
+				if ( 'url' === $scope ) {
+					return self::invoke_static( 'WPO_Page_Cache', 'delete_cache_by_url', array( $item ) );
+				}
+				// Never wpo_cache_flush(): it also empties the whole object cache.
+				if ( ! function_exists( 'WP_Optimize' ) ) {
+					return false;
+				}
+				$cache = WP_Optimize()->get_page_cache();
+				if ( ! is_object( $cache ) || ! method_exists( $cache, 'purge' ) ) {
+					return false;
+				}
+				$cache->purge();
+				return true;
 		}
-		// Cloudflare and Hostinger Tools document no purge call a third party may use.
+		// Hostinger Tools documents no purge call a third party may use.
 		return false;
+	}
+
+	/** WP-Optimize's page cache is switched on and able to serve pages. */
+	private static function wp_optimize_cache_on(): bool {
+		try {
+			if ( ! function_exists( 'WP_Optimize' ) ) {
+				return false;
+			}
+			$cache = WP_Optimize()->get_page_cache();
+			return is_object( $cache ) && method_exists( $cache, 'is_enabled' ) && true === (bool) $cache->is_enabled();
+		} catch ( \Throwable $e ) {
+			return false;
+		}
+	}
+
+	/** Whether something is hooked to $hook. False before WordPress's hook API exists. */
+	private static function hooked( string $hook ): bool {
+		return function_exists( 'has_action' ) && false !== has_action( $hook );
+	}
+
+	/** Fire a vendor's public action, only when the vendor hooked it. */
+	private static function fire( string $hook, ...$args ): bool {
+		if ( ! self::hooked( $hook ) ) {
+			return false;
+		}
+		do_action( $hook, ...$args );
+		return true;
+	}
+
+	/** Call a vendor's public static method when this version of the plugin has it. */
+	private static function invoke_static( string $class, string $method, array $args ): bool {
+		if ( ! class_exists( $class ) || ! method_exists( $class, $method ) ) {
+			return false;
+		}
+		call_user_func_array( array( $class, $method ), $args );
+		return true;
+	}
+
+	/** The Hooks object Cloudflare's loader leaves in a global, or null. */
+	private static function cloudflare_hooks() {
+		$hooks = isset( $GLOBALS['cloudflareHooks'] ) ? $GLOBALS['cloudflareHooks'] : null;
+		return $hooks instanceof \Cloudflare\APO\WordPress\Hooks ? $hooks : null;
+	}
+
+	/** Call one of Cloudflare's public purge methods on its Hooks object. */
+	private static function cloudflare_call( string $method, array $args ): bool {
+		$hooks = self::cloudflare_hooks();
+		if ( null === $hooks || ! method_exists( $hooks, $method ) ) {
+			return false;
+		}
+		call_user_func_array( array( $hooks, $method ), $args );
+		return true;
+	}
+
+	/** The post behind a same-site URL, or 0 (a home, archive or category page). */
+	private static function post_for_url( string $url ): int {
+		return function_exists( 'url_to_postid' ) ? (int) url_to_postid( $url ) : 0;
+	}
+
+	/**
+	 * The Cloudflare filters' value with CLEO's action name added once.
+	 *
+	 * @param mixed $actions Action names so far.
+	 */
+	public static function cloudflare_actions( $actions, string $name ): array {
+		$actions = is_array( $actions ) ? array_values( $actions ) : array();
+		if ( ! in_array( $name, $actions, true ) ) {
+			$actions[] = $name;
+		}
+		return $actions;
 	}
 
 	/** Call a vendor function when this version of the plugin has it. */

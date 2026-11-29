@@ -180,9 +180,10 @@ class Cleo_Site_Settings {
 	 * Whether a conflict token applies in an environment. A fact the
 	 * environment does not carry means the token does not apply.
 	 *
-	 * @param array $env Facts from env_for().
+	 * @param array  $env Facts from env_for().
+	 * @param string $key The feature key the token is checked for.
 	 */
-	public static function token_applies( string $token, array $env ): bool {
+	public static function token_applies( string $token, array $env, string $key = '' ): bool {
 		switch ( $token ) {
 			case 'robots_file':
 				return ! empty( $env['robots_file'] );
@@ -193,9 +194,11 @@ class Cleo_Site_Settings {
 			case 'search_engines_discouraged':
 				return ! empty( $env['discouraged'] );
 			case 'seo_plugin':
-				return isset( $env['seo_owner'] ) && 'none' !== $env['seo_owner'];
+				// An SEO owner, or for canonical_link a plugin or theme printing its own canonical.
+				return ( isset( $env['seo_owner'] ) && 'none' !== $env['seo_owner'] )
+					|| ( 'canonical_link' === $key && ! empty( $env['canonical_printers'] ) );
 			case 'sitemap_plugin':
-				return ! empty( $env['jetpack_sitemaps'] );
+				return ! empty( $env['jetpack_sitemaps'] ) || ! empty( $env['sitemap_plugins'] );
 			case 'no_site_icon':
 				return isset( $env['site_icon'] ) && ! $env['site_icon'];
 		}
@@ -238,7 +241,7 @@ class Cleo_Site_Settings {
 		$found = array();
 		if ( self::is_key( $key ) ) {
 			foreach ( self::TOKENS[ $key ][ $kind ] as $token ) {
-				if ( self::token_applies( $token, $env ) ) {
+				if ( self::token_applies( $token, $env, $key ) ) {
 					$found[] = $token;
 				}
 			}
@@ -253,7 +256,8 @@ class Cleo_Site_Settings {
 	 * and document root.
 	 *
 	 * @return array {robots_file?, subfolder?, plain_permalinks?, discouraged?, seo_owner?,
-	 *               seo_plugins?, jetpack_sitemaps?, jetpack_version?, site_icon?}
+	 *               seo_plugins?, canonical_printers?, jetpack_sitemaps?, jetpack_version?,
+	 *               sitemap_plugins?, site_icon?}
 	 */
 	public static function env_for( string $key ): array {
 		if ( null !== self::$env_override ) {
@@ -282,10 +286,14 @@ class Cleo_Site_Settings {
 					$owners             = self::$owners;
 					$env['seo_owner']   = $owners::owner();
 					$env['seo_plugins'] = $owners::detected();
+					if ( 'canonical_link' === $key ) {
+						$env['canonical_printers'] = Cleo_SEO_Neighbours::canonical_printers();
+					}
 					break;
 				case 'sitemap_plugin':
 					$env['jetpack_sitemaps'] = self::jetpack_sitemaps_on();
 					$env['jetpack_version']  = defined( 'JETPACK__VERSION' ) ? (string) JETPACK__VERSION : null;
+					$env['sitemap_plugins']  = self::sitemap_plugins();
 					break;
 				case 'no_site_icon':
 					$env['site_icon'] = (bool) has_site_icon();
@@ -293,6 +301,22 @@ class Cleo_Site_Settings {
 			}
 		}
 		return $env;
+	}
+
+	/**
+	 * Sitemap plugins besides Jetpack, id => version (null when none is exposed).
+	 * XML Sitemap & Google News extends or replaces core's sitemap, and XML
+	 * Sitemap Generator for Google serves its own /sitemap.xml.
+	 */
+	private static function sitemap_plugins(): array {
+		$out = array();
+		if ( defined( 'XMLSF_VERSION' ) ) {
+			$out['xml_sitemap_feed'] = (string) XMLSF_VERSION;
+		}
+		if ( class_exists( 'GoogleSitemapGeneratorLoader', false ) ) {
+			$out['google_sitemap_generator'] = null;
+		}
+		return $out;
 	}
 
 	/** Jetpack with its sitemaps module on, read through Jetpack's own static method, never autoloading it. */
@@ -367,21 +391,41 @@ class Cleo_Site_Settings {
 	private static function integrations( string $key, array $site ): array {
 		$out    = array();
 		$tokens = self::blocking( $key, $site );
-		if ( in_array( 'seo_plugin', $tokens, true ) && isset( $site['seo_plugins'] ) && is_array( $site['seo_plugins'] ) ) {
-			foreach ( $site['seo_plugins'] as $plugin ) {
-				$out[] = array(
+		if ( in_array( 'seo_plugin', $tokens, true ) ) {
+			$named = array();
+			$seo   = isset( $site['seo_plugins'] ) && is_array( $site['seo_plugins'] ) ? $site['seo_plugins'] : array();
+			foreach ( $seo as $plugin ) {
+				$named[] = (string) $plugin['id'];
+				$out[]   = array(
 					'id'        => (string) $plugin['id'],
 					'version'   => isset( $plugin['version'] ) ? $plugin['version'] : null,
 					'supported' => false,
 				);
 			}
+			$printers = 'canonical_link' === $key && isset( $site['canonical_printers'] ) && is_array( $site['canonical_printers'] ) ? $site['canonical_printers'] : array();
+			foreach ( $printers as $id ) {
+				if ( ! in_array( (string) $id, $named, true ) ) {
+					$out[] = array(
+						'id'        => (string) $id,
+						'version'   => null,
+						'supported' => false,
+					);
+				}
+			}
 		}
 		if ( in_array( 'sitemap_plugin', $tokens, true ) ) {
-			$out[] = array(
-				'id'        => 'jetpack',
-				'version'   => isset( $site['jetpack_version'] ) ? $site['jetpack_version'] : null,
-				'supported' => false,
-			);
+			$plugins = isset( $site['sitemap_plugins'] ) && is_array( $site['sitemap_plugins'] ) ? $site['sitemap_plugins'] : array();
+			if ( ! empty( $site['jetpack_sitemaps'] ) ) {
+				$plugins['jetpack'] = isset( $site['jetpack_version'] ) ? $site['jetpack_version'] : null;
+			}
+			ksort( $plugins );
+			foreach ( $plugins as $id => $version ) {
+				$out[] = array(
+					'id'        => (string) $id,
+					'version'   => is_string( $version ) ? $version : null,
+					'supported' => false,
+				);
+			}
 		}
 		return $out;
 	}

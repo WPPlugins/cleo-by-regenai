@@ -2,9 +2,9 @@
 Contributors: cleobyregenai
 Tags: ai, analytics, crawlers, chatgpt, seo
 Requires at least: 6.0
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.6.1
+Stable tag: 1.7.3
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -29,7 +29,7 @@ switches it on. See **External services** below for exactly what is sent.
 
 = What it does =
 
-Four jobs, from one site key:
+Five jobs, from one site key:
 
 1. **Reports AI crawler visits.** Each visit is classified as an answer engine
    fetching a page for someone waiting on a reply, a search crawler building an
@@ -54,6 +54,23 @@ Four jobs, from one site key:
    it never changes their settings or files. Turning it off, deactivating or
    uninstalling puts /llms.txt back as it was.
 
+5. **Serves a Markdown copy of each page to AI agents.** When you turn on
+   "Serve a Markdown copy of each published post and page" under
+   **Settings → Cleo**, every published post and page also answers at its own
+   address with .md on the end (/about/ becomes /about.md, and a static front
+   page /index.md), and the page names that address in its head so agents can
+   find it. AI agents read plain Markdown more accurately than a full theme.
+   The copy is made on your site from the page content each time it is asked
+   for; nothing is sent anywhere and nothing is stored. Drafts, private and
+   password-protected pages never get a copy, and neither do pages your SEO
+   plugin hides from search engines (noindex) or points to another address
+   (canonical). The copy tells search engines not to index it and names the
+   page as the canonical version, so it never competes with the page in
+   search results. It is off until you turn it on, needs any permalink setting
+   except Plain or one starting with index.php, and steps aside when Elementor's Agent Ready already serves
+   Markdown copies. The normal page address always serves the normal page, so a
+   page cache can never show the Markdown copy to a visitor.
+
 = Connecting to CLEO =
 
 **Settings → Cleo → Connection** has a "Connect to CLEO" link. It opens CLEO,
@@ -65,6 +82,11 @@ screen. What that means:
   first (recommended).
 * The password passes once through your browser's address bar to CLEO's server.
   CLEO replaces it at once with a new one and stores the replacement encrypted.
+* From WordPress 7.2, WordPress emails the account you connect with each time
+  an Application Password is added to it, unless a plugin or setting has turned
+  those emails off. Connecting usually adds two (the one you approve, then the
+  replacement CLEO keeps), so expect up to two emails titled "Application
+  Password Created". You do not need to do anything.
 * To disconnect, use Disconnect in CLEO, or go to **Users → Profile →
   Application Passwords** and click Revoke. The Connection panel links to the
   right profile.
@@ -151,8 +173,10 @@ alone, because they show a list of posts or products rather than the page.
   and that plugin prints them. CLEO prints nothing itself. **Settings → Cleo →
   SEO fields** shows the plugin it found and which fields it can change where.
 * **Only one SEO plugin at a time.** If two are active, CLEO changes nothing
-  until only one is. A version of an SEO plugin CLEO has not been tested with
-  is left alone, and so is SEOPress while its Titles module is switched off.
+  until only one is. A new major version of an SEO plugin that CLEO has not
+  been tested with is left alone, and so is a version that no longer has the
+  parts CLEO writes through, one CLEO has paused because it found a problem
+  with it, and SEOPress while its Titles module is switched off.
 * **With no SEO plugin active**, CLEO stores the values on your site and prints
   one title, one meta description and one canonical link itself. The title is
   printed only when your theme supports it: block themes always do, and a
@@ -187,8 +211,19 @@ each only through its documented function:
   cache.
 * LiteSpeed Cache: only has an effect on a LiteSpeed server or through
   QUIC.cloud.
-* Cloudflare and Hostinger Tools: CLEO does not purge these. They clear their
-  own cache when a page is saved.
+* Cache Enabler: the page, the URL or the whole site.
+* WP-Optimize: the page, the URL or the whole site, while its page cache is
+  switched on.
+* Breeze and Hummingbird: the page or the whole site, and only while their page
+  cache is switched on. An address is cleared through the page behind it.
+* FlyingPress: the page, the URL, or every cached page.
+* Nginx Helper: the whole site only, as it offers no public way to clear one
+  page.
+* Cloudflare: posts and pages, through the Cloudflare plugin's own purge. It
+  does not clear category, archive or home pages, and the Cloudflare plugin
+  only clears anything when its cache or APO is switched on.
+* Hostinger Tools: CLEO does not purge it, as it offers no call for another
+  plugin.
 
 When no supported cache plugin is active the purge helper reports that, and
 does nothing.
@@ -249,20 +284,41 @@ says which, in plain words.
   row to a local table; everything else happens on a scheduled task.
 * The local queue is capped, so a Cleo outage cannot grow your database.
 * After repeated failures it stops trying for a while, then resumes.
+* If Cleo rejects your site key, the plugin stops recording visits and stops
+  sending until the key is accepted again.
+* With no site key there is no scheduled task at all.
 * Every hook is wrapped so that an unexpected error cannot take your site down.
 
 = Page caching =
 
 If your site serves cached pages, WordPress does not run for those visits and
-they cannot be counted. Cleo asks your caching plugin to skip the cache for AI
-crawlers specifically, which recovers most of them. Where your host caches above
-WordPress, as WP Engine and Kinsta do, that is not possible from inside a
-plugin, and your dashboard will say coverage is partial rather than pretend
-otherwise.
+they cannot be counted. What CLEO can do depends on your cache:
 
-Excluding crawlers from the cache means your server renders those pages instead
+* **WP Rocket:** CLEO asks WP Rocket to skip its cache for named AI crawlers and
+  to rebuild its configuration, the way WP Rocket's own helper plugins do.
+  CLEO never edits WP Rocket's settings or files itself. Deactivating CLEO asks
+  WP Rocket to rebuild again without those names.
+* **LiteSpeed Cache and W3 Total Cache:** these serve cached pages before any
+  plugin runs, and only you can change which visitors they skip. Settings →
+  Cleo lists the crawler names and the setting to add them to, and CLEO reports
+  full coverage once that setting has them all. CLEO only reads that setting;
+  it never changes it.
+* **WP Super Cache:** it serves cached pages to every visitor, and its
+  "Rejected User Agents" setting only stops pages being saved, so some AI
+  crawler visits cannot be counted while page caching is on.
+* **WP Engine, Kinsta and other host caches:** these cache above WordPress, so
+  nothing inside a plugin can reach them.
+
+Whenever cached visits cannot be counted, Settings → Cleo and your CLEO
+dashboard say coverage is partial, so the figures read as a lower bound.
+
+Skipping the cache for AI crawlers means your server renders those pages instead
 of serving a file. AI crawler traffic is small next to search engines, so this
-is normally negligible, but it is your server and you can turn it off.
+is normally negligible. Search engine crawlers are never on the list. Anyone can
+send a crawler's name, much as anyone can add a query string to skip a cache, so
+if such requests ever load your server, untick **Let AI crawlers skip WP
+Rocket's cache** under **Settings → Cleo**. CLEO then asks WP Rocket to rebuild
+without the names, and coverage shows partial.
 
 == External services ==
 
@@ -276,8 +332,9 @@ Terms of Service: https://regencleo.ai/terms
 Privacy Policy: https://regencleo.ai/privacy
 
 **When data is sent.** Nothing is sent until you enter a valid Cleo site key on
-the plugin's settings screen. If the field is empty, the plugin makes no
-external requests at all. Removing the key stops it again.
+the plugin's settings screen. If no key is saved, the plugin makes no
+external requests at all and runs no scheduled task. Removing the key (tick
+**Remove the key** and save) stops it again.
 
 **What is sent, and why.**
 
@@ -295,18 +352,26 @@ external requests at all. Removing the key stops it again.
 
 2. *A configuration request*, by default once a day and never more often than
    once every five minutes, sending your site key, which caching plugin was
-   detected on your site, and the state of llms.txt serving: whether you turned
+   detected on your site and whether it can count every AI crawler visit, and
+   the state of llms.txt serving: whether you turned
    it on, the SHA-256 fingerprints of the llms.txt and llms-full.txt it is
    serving, whether something else on your site serves llms.txt (a real file,
    a subfolder install, or Yoast SEO, Rank Math, All in One SEO, Website
    LLMs.txt or another plugin, named by a short code), and the plugin version.
    This returns your settings, your visitor tag and the fingerprints and sizes
-   of the llms.txt files you published in CLEO, and is how Cleo can pause
+   of the llms.txt files you published in CLEO, the names of the AI crawlers
+   your page cache should let through, and is how Cleo can pause
    crawler reporting without an update, for example during an incident. That
    pause stops crawler reporting only. The visitor tag keeps loading until you
-   switch it off under **Settings → Cleo**. While llms.txt serving is on, this
-   request runs every 15 minutes so a change you publish arrives quickly. No
-   page or visitor data is included in this request.
+   switch it off under **Settings → Cleo**. It can also name versions of
+   Elementor or an SEO plugin that CLEO has found a problem with, and the
+   remote helpers then leave that version alone until CLEO lifts the pause.
+   It can only pause; it never turns a helper or a switch on. While llms.txt
+   serving is on, this request runs every 15 minutes so a change you publish
+   arrives quickly. If the request fails (for example, the key was rejected or
+   Cleo could not be reached), the plugin waits five minutes before trying
+   again, then twice as long after each further failure, up to the normal
+   interval. No page or visitor data is included in this request.
 
 3. *llms.txt downloads*, only while llms.txt serving is on and only when the
    configuration request shows that the text you published in CLEO changed.
@@ -329,6 +394,10 @@ collect.regenai.digital (crawler reports, the configuration request and the
 llms.txt downloads above).
 Terms of Service: https://regencleo.ai/terms. Privacy Policy:
 https://regencleo.ai/privacy.
+
+**Markdown copies** of your pages make no request to Cleo or anyone else. They
+are answered on your site, to whoever asks for a .md address, exactly like the
+page itself.
 
 **What the plugin itself never sends:** cookies, form contents, post bodies,
 usernames, passwords, email addresses, comment text, or page content. The
@@ -439,9 +508,25 @@ canonical link and the site icon link) stop applying.
 = Which SEO plugins does CLEO work with? =
 
 Yoast SEO, Rank Math, All in One SEO, SEOPress and The SEO Framework, one at a
-time, in the versions CLEO has been tested with. **Settings → Cleo → SEO
-fields** says which one it found and what it can change. With none of them
+time, from the oldest version CLEO has been tested with. **Settings → Cleo →
+SEO fields** says which one it found and what it can change. With none of them
 active, CLEO prints the values itself.
+
+Slim SEO, SmartCrawl, Squirrly SEO, Jetpack's SEO tools, and the Genesis and
+Divi themes print their own tags, which CLEO cannot change. CLEO leaves alone
+every tag they print and only stores and prints the ones they leave out. When
+one of them prints all three, CLEO changes none.
+
+= Which other plugins does CLEO step aside for? =
+
+* llms.txt: Yoast SEO, Rank Math, All in One SEO, Website LLMs.txt, Squirrly
+  SEO, Elementor's Agent Ready, Jetpack, and a real llms.txt file (Hostinger
+  Tools writes one).
+* XML sitemap: any SEO plugin above, Jetpack's sitemaps, XML Sitemap & Google
+  News and XML Sitemap Generator for Google. If one of them switches
+  WordPress's sitemap off, it stays off.
+* Settings → Cleo → Connection names Wordfence, Kadence Security or Hostinger
+  Tools when one of them is what blocks the connection.
 
 = Does uninstalling the plugin disconnect CLEO? =
 
@@ -469,9 +554,9 @@ difference either way.
 = Why do the numbers look lower than I expected? =
 
 Most likely page caching. If a page is served from a cache, WordPress never
-runs, so the visit cannot be recorded. The plugin asks common caching plugins to
-skip the cache for AI crawlers, and your Cleo dashboard states whether coverage
-is full or partial.
+runs, so the visit cannot be recorded. Settings → Cleo and your CLEO dashboard
+say whether coverage is full or partial, and "Page caching" above explains what
+you can do for each caching plugin.
 
 = Does it record my human visitors too? =
 
@@ -511,6 +596,46 @@ Application Passwords**.
    indexing and training.
 
 == Changelog ==
+
+= 1.7.3 =
+* Coverage is now reported honestly. With LiteSpeed Cache, W3 Total Cache or WP Super Cache, cached pages are served before WordPress runs and those AI crawler visits could not be counted, yet coverage said full. It now says partial. For LiteSpeed Cache and W3 Total Cache, Settings → Cleo shows the crawler names and where to add them, and coverage turns full once they are all there. A cache plugin whose page caching is switched off no longer counts as partial.
+* With WP Rocket, CLEO now asks it to rebuild its configuration so AI crawlers really skip the cache, including on Apache servers where WP Rocket serves cached files itself. Deactivating CLEO takes the names out again, and a new switch under Settings → Cleo turns it off.
+* The AI crawler list now matches what CLEO recognises, including Gemini, Google-Agent, Mistral, Grok, DeepSeek, You.com, Vertex AI and Amazonbot, and CLEO can update it without a plugin release.
+
+= 1.7.1 =
+* CLEO steps aside at /llms.txt when Elementor's Agent Ready, Squirrly SEO or Jetpack serves it, or Hostinger Tools wrote the file, and Settings → Cleo names which one.
+* Next to Slim SEO, SmartCrawl, Squirrly SEO, Jetpack's SEO tools, Genesis or Divi, CLEO no longer prints a second description, title or canonical. It keeps only the tags they leave out.
+* CLEO's sitemap setting steps aside for XML Sitemap & Google News and XML Sitemap Generator for Google, so WordPress's sitemap stays off when either of them switches it off.
+* CLEO now clears Breeze, Cache Enabler, FlyingPress, Hummingbird, Nginx Helper (whole site) and WP-Optimize after its changes, and Cloudflare for posts and pages.
+* The Connection panel names the security plugin that is actually blocking Application Passwords, and warns when Kadence Security made CLEO's password read-only.
+* Elementor changes that would be saved but never shown (an image caption or link without its switch, a stray heading colour) are refused instead of reported as saved.
+* Titles such as "Save 20%-30%" are accepted, and a canonical on your own domain must use its scheme and port.
+
+= 1.7.0 =
+* New: a Markdown copy of each published post and page for AI agents, at the page address with .md on the end (/index.md for a static front page). Each page names its copy in its head. Off until you turn it on under Settings → Cleo.
+* Copies are made on your site from the page content, with no external service. Drafts, private and password-protected pages, pages hidden from search engines and pages whose canonical points elsewhere never get one.
+* The copy is never served on the page's own address, so a page cache cannot show it to visitors.
+* Steps aside when Elementor's Agent Ready already serves Markdown copies.
+* The capabilities route reports the new markdown_pages feature.
+
+= 1.6.5 =
+* Tested with WordPress 7.2.
+* The CLEO form block is updated for the block editor in WordPress 7.2, and its text can now be translated.
+* The Connection panel now says that WordPress 7.2 can send up to two "Application Password Created" emails when you connect CLEO.
+
+= 1.6.4 =
+* A failed settings check is now retried after five minutes, then twice as long after each further failure, up to once a day. Before, a site whose key had been rejected checked again every minute.
+* When Cleo rejects the site key, the plugin stops recording visits and stops sending until the key is accepted again, so the local queue no longer fills up.
+* The scheduled task runs only while a site key is saved.
+* Page views no longer count the rows in the local queue. The scheduled task keeps the count instead.
+* Multisite: every site of a network now gets its own queue table, and network deactivation stops the scheduled task on every site.
+* REST API requests are no longer recorded as visits on sites with plain permalinks, including the block editor's autosaves. WP-CLI commands are no longer recorded as visits to the home page either.
+* The saved site key is no longer printed into the settings page. Leave the field empty to keep it, or tick **Remove the key** to remove it.
+
+= 1.6.2 =
+* Elementor 4.4 and later 4.x releases work with the Elementor helper again. Updates to Yoast SEO, Rank Math, All in One SEO, SEOPress and The SEO Framework no longer switch the SEO helper off at each release.
+* Before writing, CLEO now checks that every part of Elementor or the SEO plugin it uses is still there, and leaves a version alone if one is missing. Settings → Cleo says why.
+* CLEO can pause the helpers for a version of Elementor or an SEO plugin it has found a problem with. It can only pause; it never turns anything on.
 
 = 1.6.1 =
 * Orbit can now fix a link in an Elementor icon list, such as a list in a shared footer template. Only the link's address can change.
@@ -572,6 +697,24 @@ Application Passwords**.
 * Visitor tag installation with automatic custom-domain support.
 
 == Upgrade Notice ==
+
+= 1.7.3 =
+Coverage now says partial when your page cache hides AI crawler visits, and Settings → Cleo shows how to fix it. WP Rocket sites count crawler visits to cached pages again.
+
+= 1.7.1 =
+CLEO recognises more SEO, sitemap, cache and security plugins and steps aside for them. Nothing is turned on by updating.
+
+= 1.7.0 =
+Adds optional Markdown copies of your posts and pages for AI agents. Nothing changes until you turn it on under Settings → Cleo.
+
+= 1.6.5 =
+Ready for WordPress 7.2. Connecting CLEO on WordPress 7.2 can send you up to two "Application Password Created" emails; this is expected.
+
+= 1.6.4 =
+Less background work: a rejected key is retried with a growing wait instead of every minute, and there is no scheduled task without a key. Fixes multisite networks and plain-permalink sites.
+
+= 1.6.2 =
+Elementor 4.4 works with the Elementor helper again, and SEO plugin updates no longer switch the SEO helper off. Nothing is turned on by updating.
 
 = 1.6.1 =
 Orbit can now fix a link in an Elementor icon list. Only the link's address can change.

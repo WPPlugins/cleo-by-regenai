@@ -18,9 +18,19 @@ defined( 'ABSPATH' ) || exit;
 
 class Cleo_SEO_AIOSEO implements Cleo_SEO_Adapter {
 
-	/** First tested release, and the first release NOT tested (exclusive). */
-	const TESTED_MIN = '5.0.5';
-	const TESTED_MAX = '5.1.0';
+	/**
+	 * The oldest release run through the integration harness, and the next
+	 * major, which is refused until it has been run too (Cleo_Vendor_Gate).
+	 */
+	const MIN_VERSION   = '5.0.5';
+	const BELOW_VERSION = '6.0';
+
+	/** Every vendor function, class and method this adapter calls (Cleo_Vendor_Gate::missing). */
+	const API = array(
+		'aioseo()',
+		'AIOSEO\\Plugin\\Common\\Models\\Post::getPost',
+		'AIOSEO\\Plugin\\Common\\Models\\Post::savePost',
+	);
 
 	const POST_KEYS = array(
 		'title'       => 'title',
@@ -33,9 +43,20 @@ class Cleo_SEO_AIOSEO implements Cleo_SEO_Adapter {
 	);
 
 	public static function supported_version( ?string $version ): bool {
-		return null !== $version
-			&& version_compare( $version, self::TESTED_MIN, '>=' )
-			&& version_compare( $version, self::TESTED_MAX, '<' );
+		return Cleo_Vendor_Gate::in_bounds( $version, self::MIN_VERSION, self::BELOW_VERSION );
+	}
+
+	/** The names in API this install does not define. */
+	public static function api_missing(): array {
+		$missing = Cleo_Vendor_Gate::missing( self::API );
+		if ( array() === $missing ) {
+			// The home page writes through aioseo()->options, an object built at load.
+			$options = aioseo()->options ?? null;
+			if ( ! is_object( $options ) || ! method_exists( $options, 'save' ) ) {
+				$missing[] = 'aioseo()->options->save';
+			}
+		}
+		return $missing;
 	}
 
 	public function id(): string {

@@ -66,8 +66,19 @@ class Cleo_Record {
 		// hold on every install layout, not just the common one.
 		$relative = self::relative_path( $path, $base_path );
 
+		// The REST API has two more addresses besides /wp-json: ?rest_route= on
+		// plain permalinks, where the block editor's autosaves would otherwise
+		// count as visits to the home page, and /index.php/wp-json/ on
+		// "almost pretty" permalinks. The other excluded areas can carry the
+		// same /index.php prefix.
+		if ( self::has_rest_route( $uri ) ) {
+			return true;
+		}
+		$routed = self::path_matches( $relative, '/index.php' ) ? substr( $relative, strlen( '/index.php' ) ) : $relative;
+
 		foreach ( (array) $excludes as $prefix ) {
-			if ( self::path_matches( $path, $prefix ) || self::path_matches( $relative, $prefix ) ) {
+			if ( self::path_matches( $path, $prefix ) || self::path_matches( $relative, $prefix )
+				|| ( '' !== $routed && self::path_matches( $routed, $prefix ) ) ) {
 				return true;
 			}
 		}
@@ -78,6 +89,22 @@ class Cleo_Record {
 		}
 
 		return false;
+	}
+
+	/** Does the query string carry rest_route, WordPress's REST address without pretty permalinks? */
+	private static function has_rest_route( $uri ) {
+		$uri      = (string) $uri;
+		$question = strpos( $uri, '?' );
+		if ( false === $question ) {
+			return false;
+		}
+		$query = substr( $uri, $question + 1 );
+		$query = substr( $query, 0, strcspn( $query, '#' ) );
+		if ( '' === $query || false === $query ) {
+			return false;
+		}
+		parse_str( $query, $params );
+		return array_key_exists( 'rest_route', $params );
 	}
 
 	/**

@@ -4,11 +4,10 @@
  *
  * Two things matter here beyond the obvious cleanup.
  *
- * The cache exclusion rules are added through runtime filters rather than
- * written into another plugin's stored options, so removing this plugin removes
- * them automatically — there is nothing left behind in someone's caching
- * configuration to confuse whoever debugs it next. That was a deliberate design
- * choice, made for exactly this reason, and it is why this file has no
+ * Nothing is ever written into another plugin's settings. The one cache rule
+ * that outlives a request is WP Rocket's: it bakes our crawler names into its
+ * config file and .htaccess when asked to rebuild. Deactivation, which always
+ * runs before uninstall, asks it to rebuild without them, so this file has no
  * cache-cleanup step.
  *
  * The queue table is dropped. Any rows still in it were never delivered, and
@@ -50,12 +49,18 @@ function cleo_by_regenai_uninstall_blog() {
 		'cleo_sender_state',
 		'cleo_auth_failed',
 		'cleo_coverage',
+		'cleo_cache_rocket',
 		'cleo_switches',
+		// Feature switches, including the 1.7.0 Markdown copies switch. The
+		// copies themselves are built on request and leave nothing to remove.
 		'cleo_wp_features',
 		'cleo_db_version',
 		'cleo_llms_copy',
 		'cleo_llms_sync',
 		'cleo_llms_rules',
+		// 1.6.4: the last settings check and the queue's row count.
+		'cleo_config_attempt',
+		'cleo_queue_rows',
 	);
 
 	// SEO fields (1.5.0): the values CLEO stored itself while no SEO plugin was

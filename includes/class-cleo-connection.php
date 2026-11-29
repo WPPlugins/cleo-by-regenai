@@ -62,7 +62,7 @@ class Cleo_Connection {
 	/**
 	 * CLEO's Application Passwords on this blog.
 	 *
-	 * @return array[] Each: user_id, display_name, name, last_used (int|null).
+	 * @return array[] Each: user_id, display_name, name, last_used (int|null), read_only.
 	 */
 	public static function find(): array {
 		if ( ! class_exists( 'WP_Application_Passwords' ) ) {
@@ -76,11 +76,13 @@ class Cleo_Connection {
 				continue;
 			}
 			foreach ( self::filter_cleo_items( WP_Application_Passwords::get_user_application_passwords( (int) $id ) ) as $item ) {
+				$meta    = isset( $item['uuid'] ) ? get_user_meta( (int) $id, '_' . $item['uuid'] . '_rest_api_permissions', true ) : '';
 				$found[] = array(
 					'user_id'      => (int) $id,
 					'display_name' => (string) $user->display_name,
 					'name'         => isset( $item['name'] ) ? (string) $item['name'] : '',
 					'last_used'    => empty( $item['last_used'] ) ? null : (int) $item['last_used'],
+					'read_only'    => self::is_read_only( $meta, $item ),
 				);
 			}
 		}
@@ -107,30 +109,66 @@ class Cleo_Connection {
 	}
 
 	/**
-	 * Security plugins known to switch Application Passwords off, detected by a
-	 * runtime constant or class. Call only after plugins_loaded.
+	 * The security plugins whose own setting is blocking Application Passwords
+	 * right now, in SECURITY_PLUGINS order. Installed is not enough.
 	 *
-	 * @return string[] Any of: wordfence, solid_security, hostinger.
+	 * @param array $facts Plugin key => whether its setting blocks.
+	 * @return string[]
 	 */
-	public static function security_plugins( array $present ): array {
+	public static function responsible( array $facts ): array {
 		$out = array();
 		foreach ( self::SECURITY_PLUGINS as $key ) {
-			if ( ! empty( $present[ $key ] ) ) {
+			if ( ! empty( $facts[ $key ] ) ) {
 				$out[] = $key;
 			}
 		}
 		return $out;
 	}
 
-	/** Detect the plugins above in the running site. */
-	public static function detect_security_plugins(): array {
-		return self::security_plugins(
-			array(
-				'wordfence'      => defined( 'WORDFENCE_VERSION' ),
-				'solid_security' => class_exists( 'ITSEC_Core' ),
-				'hostinger'      => defined( 'HOSTINGER_WORDPRESS_PLUGIN_VERSION' ),
-			)
-		);
+	/**
+	 * Kadence Security limits Application Passwords to chosen user groups, and
+	 * only while its two-factor module is on. It is the cause when the site
+	 * allows them but this user is refused.
+	 */
+	public static function kadence_blocks( bool $two_factor_on, bool $site_allows, bool $user_allowed ): bool {
+		return $two_factor_on && $site_allows && ! $user_allowed;
+	}
+
+	/**
+	 * Whether Kadence Security marked an Application Password read-only: its
+	 * user meta says 'read', or (before Kadence copied it there) the item does.
+	 *
+	 * @param mixed $meta The `_{uuid}_rest_api_permissions` user meta.
+	 * @param array $item The stored Application Password.
+	 */
+	public static function is_read_only( $meta, array $item ): bool {
+		if ( is_string( $meta ) && '' !== $meta ) {
+			return 'read' === $meta;
+		}
+		return isset( $item['rest_api_permissions'] ) && 'read' === $item['rest_api_permissions'];
+	}
+
+	/** Read each plugin's own setting in the running site. Call only after plugins_loaded. */
+	public static function detect_responsible(): array {
+		$facts = array();
+		try {
+			$facts['wordfence'] = defined( 'WORDFENCE_VERSION' ) && class_exists( 'wfConfig', false )
+				&& (bool) wfConfig::get( 'loginSec_disableApplicationPasswords', false );
+		} catch ( \Throwable $e ) {
+			$facts['wordfence'] = false;
+		}
+		try {
+			$facts['solid_security'] = class_exists( 'ITSEC_Modules', false ) && self::kadence_blocks(
+				(bool) ITSEC_Modules::is_active( 'two-factor' ),
+				wp_is_application_passwords_available(),
+				wp_is_application_passwords_available_for_user( wp_get_current_user() )
+			);
+		} catch ( \Throwable $e ) {
+			$facts['solid_security'] = false;
+		}
+		$hostinger          = get_option( 'hostinger_tools' );
+		$facts['hostinger'] = defined( 'HOSTINGER_WORDPRESS_PLUGIN_VERSION' ) && is_array( $hostinger ) && ! empty( $hostinger['disable_authentication_password'] );
+		return self::responsible( $facts );
 	}
 
 	/** The core checks, run for the signed-in user. */
@@ -140,6 +178,18 @@ class Cleo_Connection {
 			wp_is_application_passwords_available(),
 			wp_is_application_passwords_available_for_user( wp_get_current_user() )
 		);
+	}
+
+	/**
+	 * True while core's "Application Password Created" email is hooked on
+	 * password creation (WordPress 7.2 and later). Connecting CLEO usually adds
+	 * two passwords, so the Connection panel warns about the emails while this
+	 * holds. It cannot see the wp_send_application_password_created_email
+	 * filter (that needs the user and the new password), which is why the
+	 * panel's copy says "unless ... turned those emails off".
+	 */
+	public static function creation_emails_on(): bool {
+		return false !== has_action( 'wp_create_application_password', 'wp_application_password_created_notification' );
 	}
 
 	/** Link to the connect page on CLEO for this site. A plain link, no request. */

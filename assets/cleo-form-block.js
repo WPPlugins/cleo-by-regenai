@@ -1,11 +1,13 @@
 ( function ( wp ) {
 	var el = wp.element.createElement;
+	var __ = wp.i18n.__;
 	var useBlockProps = wp.blockEditor.useBlockProps;
 	var TextControl = wp.components.TextControl;
 
+	// apiVersion and title match the PHP registration in cleo-by-regenai.php.
 	wp.blocks.registerBlockType( 'cleo/form', {
-		apiVersion: 2,
-		title: 'CLEO form',
+		apiVersion: 3,
+		title: __( 'CLEO form', 'cleo-by-regenai' ),
 		category: 'widgets',
 		icon: 'feedback',
 		attributes: { formId: { type: 'string', default: '' } },
@@ -14,11 +16,13 @@
 			return el(
 				'div',
 				useBlockProps( { className: 'cleo-form-placeholder' } ),
-				el( 'strong', null, 'CLEO form' ),
+				el( 'strong', null, __( 'CLEO form', 'cleo-by-regenai' ) ),
 				el( TextControl, {
-					label: 'Form ID',
+					__next40pxDefaultSize: true,
+					__nextHasNoMarginBottom: true,
+					label: __( 'Form ID', 'cleo-by-regenai' ),
 					value: formId,
-					help: 'Copy the form ID from CLEO, Leads > Sourcing > Forms.',
+					help: __( 'Copy the form ID from CLEO, Leads > Sourcing > Forms.', 'cleo-by-regenai' ),
 					onChange: function ( value ) {
 						props.setAttributes( { formId: value } );
 					},
@@ -26,7 +30,9 @@
 				el(
 					'p',
 					null,
-					formId ? 'The form appears here on your live page.' : 'Enter a form ID to show a form.'
+					formId
+						? __( 'The form appears here on your live page.', 'cleo-by-regenai' )
+						: __( 'Enter a form ID to show a form.', 'cleo-by-regenai' )
 				)
 			);
 		},

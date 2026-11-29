@@ -30,9 +30,27 @@ class Cleo_Queue {
 	/** Default ceiling on queued rows. */
 	const DEFAULT_MAX = 50000;
 
+	/**
+	 * The row count as cron last measured it: array( 'rows' => int, 'at' => unix
+	 * time ). A page view reads this one option by its key instead of counting
+	 * the table, which on a full queue means reading 50,000 rows. Not
+	 * autoloaded: cron rewrites it every minute, and rewriting an autoloaded
+	 * option rebuilds every option's cache on sites with an object cache.
+	 */
+	const COUNT_OPTION = 'cleo_queue_rows';
+
+	/**
+	 * How long that count is trusted: long enough for a host whose real cron
+	 * runs every 15 minutes. Once it is older (cron stopped) each page view
+	 * counts the table again, so the cap still holds. Between refreshes the
+	 * queue can pass the cap by at most this much traffic.
+	 */
+	const COUNT_FRESH = 1200;
+
 	private $db;
 	private $table;
 	private $max_rows;
+	private $store;
 	private $dropped = 0;
 
 	/**
@@ -44,10 +62,18 @@ class Cleo_Queue {
 	 */
 	private $count_cache = null;
 
-	public function __construct( $db, $table, $max_rows = self::DEFAULT_MAX ) {
+	/**
+	 * @param object      $db       $wpdb or a stand-in.
+	 * @param string      $table    Full table name.
+	 * @param int         $max_rows Cap on queued rows.
+	 * @param object|null $store    get/set store holding COUNT_OPTION; without
+	 *                              one every count reads the table.
+	 */
+	public function __construct( $db, $table, $max_rows = self::DEFAULT_MAX, $store = null ) {
 		$this->db       = $db;
 		$this->table    = $table;
 		$this->max_rows = (int) $max_rows;
+		$this->store    = $store;
 	}
 
 	public function table() {
@@ -98,19 +124,57 @@ class Cleo_Queue {
 	 * How many rows are waiting.
 	 *
 	 * Memoised for the life of this instance, which in production is one HTTP
-	 * request: the cap only needs to be right once per request, and re-counting
-	 * would add a second query to the visitor's page load.
+	 * request. A page view takes cron's count from COUNT_OPTION while it is
+	 * fresh, so it adds no query at all; otherwise it counts the table once.
 	 */
-	public function count() {
+	public function count( $now = null ) {
 		if ( null !== $this->count_cache ) {
 			return $this->count_cache;
 		}
-		try {
-			$this->count_cache = (int) $this->db->get_var( "SELECT COUNT(*) FROM {$this->table}" );
-		} catch ( \Throwable $e ) {
-			$this->count_cache = 0;
+		$remembered = $this->remembered_count( null === $now ? time() : (int) $now );
+		$this->count_cache = null !== $remembered ? $remembered : $this->count_rows();
+		return $this->count_cache;
+	}
+
+	/**
+	 * Count the table and store the result for page views to read. Called by
+	 * cron after each run, never from a visitor's request.
+	 */
+	public function remember_count( $now = null ) {
+		$this->count_cache = $this->count_rows();
+		if ( null !== $this->store ) {
+			$this->store->set(
+				self::COUNT_OPTION,
+				array(
+					'rows' => $this->count_cache,
+					'at'   => null === $now ? time() : (int) $now,
+				)
+			);
 		}
 		return $this->count_cache;
+	}
+
+	/** Cron's count, or null when there is none or it is too old to trust. */
+	private function remembered_count( $now ) {
+		if ( null === $this->store ) {
+			return null;
+		}
+		$stored = $this->store->get( self::COUNT_OPTION, null );
+		if ( ! is_array( $stored ) || ! isset( $stored['rows'], $stored['at'] ) ) {
+			return null;
+		}
+		$age = $now - (int) $stored['at'];
+		return $age >= 0 && $age < self::COUNT_FRESH ? max( 0, (int) $stored['rows'] ) : null;
+	}
+
+	private function count_rows() {
+		try {
+			// The table name cannot be a prepared placeholder, so it is
+			// interpolated; it is built from $wpdb->prefix and never from input.
+			return (int) $this->db->get_var( "SELECT COUNT(*) FROM {$this->table}" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		} catch ( \Throwable $e ) {
+			return 0;
+		}
 	}
 
 	/**

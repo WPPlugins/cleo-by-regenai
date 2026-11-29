@@ -4,7 +4,7 @@
  * Description:  Installs the Cleo visitor tag and reports AI crawler activity
  *               (ChatGPT, Claude, Perplexity, Gemini) back to your Cleo GEO
  *               dashboard. One key, no code changes.
- * Version:      1.6.1
+ * Version:      1.7.3
  * Requires at least: 6.0
  * Requires PHP: 7.4
  * Author:       Regenerative AI
@@ -56,14 +56,15 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'CLEO_WP_VERSION', '1.6.1' );
+define( 'CLEO_WP_VERSION', '1.7.3' );
 // CLEO's Application Password identifier. Core stores it with each password a
 // CLEO user approves, which is how the Connection panel finds them.
 define( 'CLEO_APP_ID', '9bd4fcea-b9f8-54f3-bf49-7f76be31d2cb' );
 // Where the "Connect to CLEO" link points. A plain link; the plugin makes no request.
 define( 'CLEO_APP_CONNECT_URL', 'https://app.regencleo.ai/connect/wordpress' );
-// Bumped when the plugin's own tables change; cleo_maybe_upgrade_db() acts on it.
-define( 'CLEO_DB_VERSION', '1' );
+// Bumped when the plugin's own tables change; Cleo_Lifecycle::maybe_upgrade_db()
+// acts on it on each blog. 2: the queue table moved there from activation.
+define( 'CLEO_DB_VERSION', '2' );
 define( 'CLEO_WP_FILE', __FILE__ );
 define( 'CLEO_WP_DIR', plugin_dir_path( __FILE__ ) );
 define( 'CLEO_CRON_HOOK', 'cleo_flush_queue' );
@@ -76,6 +77,7 @@ require_once CLEO_WP_DIR . 'includes/class-cleo-store.php';
 require_once CLEO_WP_DIR . 'includes/class-cleo-record.php';
 require_once CLEO_WP_DIR . 'includes/class-cleo-queue.php';
 require_once CLEO_WP_DIR . 'includes/class-cleo-config.php';
+require_once CLEO_WP_DIR . 'includes/class-cleo-vendor-gate.php';
 require_once CLEO_WP_DIR . 'includes/class-cleo-cache.php';
 require_once CLEO_WP_DIR . 'includes/class-cleo-sender.php';
 require_once CLEO_WP_DIR . 'includes/class-cleo-capabilities.php';
@@ -91,8 +93,10 @@ require_once CLEO_WP_DIR . 'includes/seo/class-cleo-seo-aioseo.php';
 require_once CLEO_WP_DIR . 'includes/seo/class-cleo-seo-seopress.php';
 require_once CLEO_WP_DIR . 'includes/seo/class-cleo-seo-tsf.php';
 require_once CLEO_WP_DIR . 'includes/seo/class-cleo-seo-owners.php';
+require_once CLEO_WP_DIR . 'includes/seo/class-cleo-seo-neighbours.php';
 require_once CLEO_WP_DIR . 'includes/interface-cleo-change-adapter.php';
 require_once CLEO_WP_DIR . 'includes/class-cleo-change-log.php';
+require_once CLEO_WP_DIR . 'includes/class-cleo-lifecycle.php';
 require_once CLEO_WP_DIR . 'includes/seo/class-cleo-seo-change.php';
 require_once CLEO_WP_DIR . 'includes/class-cleo-seo-service.php';
 require_once CLEO_WP_DIR . 'includes/class-cleo-seo-rest.php';
@@ -110,6 +114,8 @@ require_once CLEO_WP_DIR . 'includes/class-cleo-helper-routes.php';
 require_once CLEO_WP_DIR . 'includes/class-cleo-changes-screen.php';
 require_once CLEO_WP_DIR . 'includes/class-cleo-rest.php';
 require_once CLEO_WP_DIR . 'includes/class-cleo-llms.php';
+require_once CLEO_WP_DIR . 'includes/class-cleo-html-to-markdown.php';
+require_once CLEO_WP_DIR . 'includes/class-cleo-markdown.php';
 require_once CLEO_WP_DIR . 'includes/class-cleo-settings.php';
 
 /**
@@ -142,24 +148,12 @@ function cleo_store() {
 	return $store;
 }
 
-/**
- * Install or upgrade the plugin's own tables when the stored DB version is
- * behind. A no-op until the change log exists, and cheap otherwise: one option
- * read on an option WordPress has already loaded.
- */
-function cleo_maybe_upgrade_db() {
-	if ( ! class_exists( 'Cleo_Change_Log' ) ) {
-		return;
-	}
-	if ( get_option( 'cleo_db_version' ) !== CLEO_DB_VERSION ) {
-		Cleo_Change_Log::maybe_install();
-	}
-}
-
+// Creates this blog's tables on its first request after activation or an
+// upgrade, which is what gives every blog of a network its own queue.
 add_action(
 	'plugins_loaded',
 	function () {
-		cleo_safely( 'cleo_maybe_upgrade_db' );
+		cleo_safely( array( 'Cleo_Lifecycle', 'maybe_upgrade_db' ) );
 	}
 );
 
@@ -272,7 +266,7 @@ function cleo_queue() {
 	if ( null === $queue ) {
 		global $wpdb;
 		$max   = (int) apply_filters( 'cleo_queue_max_rows', Cleo_Queue::DEFAULT_MAX );
-		$queue = new Cleo_Queue( $wpdb, $wpdb->prefix . CLEO_QUEUE_TABLE_SUFFIX, $max );
+		$queue = new Cleo_Queue( $wpdb, $wpdb->prefix . CLEO_QUEUE_TABLE_SUFFIX, $max, cleo_store() );
 	}
 	return $queue;
 }
@@ -286,20 +280,11 @@ register_activation_hook(
 	function () {
 		cleo_safely(
 			function () {
-				global $wpdb;
-				require_once ABSPATH . 'wp-admin/includes/upgrade.php';
-				dbDelta(
-					Cleo_Queue::create_table_sql(
-						$wpdb->prefix . CLEO_QUEUE_TABLE_SUFFIX,
-						$wpdb->get_charset_collate()
-					)
-				);
-
-				cleo_maybe_upgrade_db();
-
-				if ( ! wp_next_scheduled( CLEO_CRON_HOOK ) ) {
-					wp_schedule_event( time() + 60, 'cleo_minute', CLEO_CRON_HOOK );
-				}
+				// This blog only, even on network activation: every other blog
+				// creates its tables on its own first request (plugins_loaded
+				// above) and schedules the task once it has a key (init below).
+				Cleo_Lifecycle::install_tables();
+				Cleo_Lifecycle::sync_schedule( cleo_config()->is_ready() );
 
 				// The next init decides the llms.txt rules and flushes once.
 				delete_option( Cleo_Llms::OPTION_RULES );
@@ -313,10 +298,6 @@ register_deactivation_hook(
 	function ( $network_wide = false ) {
 		cleo_safely(
 			function () use ( $network_wide ) {
-				$timestamp = wp_next_scheduled( CLEO_CRON_HOOK );
-				if ( $timestamp ) {
-					wp_unschedule_event( $timestamp, CLEO_CRON_HOOK );
-				}
 
 				// Take our llms.txt rules out, so /llms.txt behaves as it did
 				// before the plugin. They were added on this request's init.
@@ -327,27 +308,24 @@ register_deactivation_hook(
 				delete_option( Cleo_Llms::OPTION_RULES );
 				flush_rewrite_rules( false );
 
-				// Network deactivation: every other blog may still hold our rules,
-				// which would answer /llms.txt with the front page once the plugin's
-				// query var is gone. Delete each blog's stored rules so WordPress
-				// rebuilds them without ours on its next request.
-				if ( $network_wide && is_multisite() ) {
-					$current = get_current_blog_id();
-					$offset  = 0;
-					do {
-						$ids = get_sites( array( 'fields' => 'ids', 'number' => 100, 'offset' => $offset ) );
-						foreach ( $ids as $blog_id ) {
-							if ( (int) $blog_id === (int) $current ) {
-								continue;
-							}
-							switch_to_blog( $blog_id );
-							delete_option( Cleo_Llms::OPTION_RULES );
-							delete_option( 'rewrite_rules' );
-							restore_current_blog();
-						}
-						$offset += 100;
-					} while ( count( $ids ) === 100 );
-				}
+				// Take our names out of WP Rocket's config file and .htaccess,
+				// so nothing of ours outlives the plugin.
+				Cleo_Cache::release_rocket( cleo_store() );
+
+				// Clear the every-minute task here and, on network
+				// deactivation, on every other blog. Those blogs may also still
+				// hold our rules, which would answer /llms.txt with the front
+				// page once the plugin's query var is gone, so delete their
+				// stored rules and WordPress rebuilds them without ours, and
+				// take our names out of WP Rocket's files for each of them.
+				Cleo_Lifecycle::deactivate(
+					$network_wide,
+					function () {
+						delete_option( Cleo_Llms::OPTION_RULES );
+						delete_option( 'rewrite_rules' );
+						Cleo_Cache::release_rocket( cleo_store() );
+					}
+				);
 			}
 		);
 	}
@@ -365,31 +343,26 @@ add_filter(
 );
 
 /**
- * Re-schedule the flush event if it has gone missing.
+ * Schedule the flush event while this blog has a key, and remove it while it
+ * has none.
  *
- * The activation hook schedules it once, and that is not enough. A scheduled
- * event can disappear for reasons entirely outside this plugin: a WP-CLI run
- * that fails to reschedule, another plugin clearing the cron array, a site
- * migration that restores an older options table, a host's cron cleanup.
+ * The activation hook is not enough on its own. A scheduled event can disappear
+ * for reasons entirely outside this plugin: a WP-CLI run that fails to
+ * reschedule, another plugin clearing the cron array, a site migration that
+ * restores an older options table, a host's cron cleanup. When that happens
+ * capture keeps working, rows pile up and the settings screen still says
+ * "Active", but nothing is ever sent again. Checking on every load is one cheap
+ * array lookup against an option WordPress has already loaded.
  *
- * The failure mode when that happens is the worst kind — completely silent.
- * Capture keeps working, so rows pile up in the queue and the settings screen
- * still says "Active", but nothing is ever sent again. Checking on every load is
- * one cheap array lookup against an option WordPress has already loaded, which
- * is a trivial price for a failure that would otherwise be invisible until a
- * client asked why their dashboard had been empty for a month.
- *
- * Found by running the plugin against a real WordPress install; the unit tests
- * could not have caught it, because the scheduler is WordPress itself.
+ * The same check removes the task from a site with no key (never connected, or
+ * the admin cleared it), and is what schedules it on each blog of a network.
  */
 add_action(
 	'init',
 	function () {
 		cleo_safely(
 			function () {
-				if ( ! wp_next_scheduled( CLEO_CRON_HOOK ) ) {
-					wp_schedule_event( time() + 60, 'cleo_minute', CLEO_CRON_HOOK );
-				}
+				Cleo_Lifecycle::sync_schedule( cleo_config()->is_ready() );
 			}
 		);
 	},
@@ -482,8 +455,14 @@ add_action(
 				// Later than 'init' on purpose: by shutdown the final status
 				// code and elapsed time are known, and neither is available to
 				// an earlier hook.
+				// REST_REQUEST catches every REST address, whatever the
+				// permalink setting; should_skip() below covers the same by path.
+				// A WP-CLI command is not a visit either, though WP-CLI sets
+				// REQUEST_URI to "/".
 				if ( ( defined( 'DOING_CRON' ) && DOING_CRON )
 					|| ( defined( 'DOING_AJAX' ) && DOING_AJAX )
+					|| ( defined( 'REST_REQUEST' ) && REST_REQUEST )
+					|| ( defined( 'WP_CLI' ) && WP_CLI )
 					|| ( function_exists( 'wp_doing_cron' ) && wp_doing_cron() )
 					|| is_admin() ) {
 					return;
@@ -585,8 +564,63 @@ add_filter(
 );
 
 // ---------------------------------------------------------------------------
-// Cache exclusion
+// Cloudflare purge after CLEO's edits
 // ---------------------------------------------------------------------------
+
+/*
+ * Cloudflare's loader reads these two filters once, while its own file loads,
+ * and hooks each action name in them to its purge (a post's URLs, or the
+ * zone), so the names are added here, at file load, not on a hook. That
+ * reaches Cloudflare when CLEO loads first, as it does in WordPress's sorted
+ * active_plugins; when Cloudflare loaded first, Cleo_Cache_Purge calls its
+ * Hooks object directly. Cleo_Cache_Purge fires them after a write: an SEO
+ * field change only touches post meta, which Cloudflare never purges on.
+ */
+add_filter(
+	'cloudflare_purge_url_actions',
+	function ( $actions ) {
+		return Cleo_Cache_Purge::cloudflare_actions( $actions, Cleo_Cache_Purge::CLOUDFLARE_POSTS_ACTION );
+	}
+);
+add_filter(
+	'cloudflare_purge_everything_actions',
+	function ( $actions ) {
+		return Cleo_Cache_Purge::cloudflare_actions( $actions, Cleo_Cache_Purge::CLOUDFLARE_ALL_ACTION );
+	}
+);
+
+// ---------------------------------------------------------------------------
+// Cache exclusion and coverage
+// ---------------------------------------------------------------------------
+
+/** The page cache in front of this site, if any (Cleo_Cache::detect). */
+function cleo_cache_layer() {
+	return Cleo_Cache::detect(
+		array(
+			'WP_ROCKET_VERSION' => defined( 'WP_ROCKET_VERSION' ),
+			'LSCWP_V'           => defined( 'LSCWP_V' ),
+			'W3TC'              => defined( 'W3TC' ),
+			'WPCACHEHOME'       => defined( 'WPCACHEHOME' ),
+			'WPE_APIKEY'        => defined( 'WPE_APIKEY' ),
+			'KINSTAMU_VERSION'  => defined( 'KINSTAMU_VERSION' ),
+		)
+	);
+}
+
+/**
+ * Register the crawler list from the current config, and bring WP Rocket's
+ * files in line with it. Called in wp-admin and after each check-in, so a
+ * changed list or switch reaches WP Rocket without a visitor paying for it.
+ */
+function cleo_cache_sync() {
+	$config  = cleo_config();
+	$ready   = $config->is_ready();
+	$agents  = $config->cache_bypass_agents();
+	$exclude = $ready && $config->cache_exclusion_enabled();
+	Cleo_Cache::register( $agents, $exclude );
+	$want = ( $exclude && 'wp-rocket' === cleo_cache_layer() ) ? $agents : array();
+	Cleo_Cache::sync_rocket( cleo_store(), $want );
+}
 
 add_action(
 	'init',
@@ -594,35 +628,64 @@ add_action(
 		cleo_safely(
 			function () {
 				$config = cleo_config();
-				if ( ! $config->is_ready() || ! $config->cache_exclusion_enabled() ) {
+				if ( ! $config->is_ready() ) {
 					return;
 				}
-
-				$layer = Cleo_Cache::detect(
-					array(
-						'WP_ROCKET_VERSION' => defined( 'WP_ROCKET_VERSION' ),
-						'LSCWP_V'           => defined( 'LSCWP_V' ),
-						'W3TC'              => defined( 'W3TC' ),
-						'WPCACHEHOME'       => defined( 'WPCACHEHOME' ),
-						'WPE_APIKEY'        => defined( 'WPE_APIKEY' ),
-						'KINSTAMU_VERSION'  => defined( 'KINSTAMU_VERSION' ),
-					)
-				);
-
-				$applied = Cleo_Cache::apply( $layer );
-
-				cleo_store()->set(
-					'cleo_coverage',
-					array(
-						'layer'    => $layer,
-						'applied'  => $applied,
-						'coverage' => Cleo_Cache::coverage( $layer, $applied ),
-					)
-				);
+				// Early, so a WP Rocket rebuild anywhere on this request keeps
+				// our names.
+				Cleo_Cache::register( $config->cache_bypass_agents(), $config->cache_exclusion_enabled() );
 			}
 		);
 	},
 	1
+);
+
+/*
+ * Coverage, after every plugin has loaded, because LiteSpeed Cache and
+ * W3 Total Cache answer for their settings only once they have. Written only
+ * when it changes (update_option compares), and sent to CLEO on the next
+ * check-in. Not from scheduled tasks or WP-CLI: they reach the origin
+ * directly, not through a CDN such as QUIC.cloud the way visitors do.
+ */
+add_action(
+	'wp_loaded',
+	function () {
+		cleo_safely(
+			function () {
+				$config = cleo_config();
+				if ( ! $config->is_ready() || wp_doing_cron() || ( defined( 'WP_CLI' ) && WP_CLI ) ) {
+					return;
+				}
+				$layer   = cleo_cache_layer();
+				$agents  = $config->cache_bypass_agents();
+				$exclude = $config->cache_exclusion_enabled();
+				$rocket  = Cleo_Cache::rocket_state( cleo_store() );
+				$state   = Cleo_Cache::layer_state( $layer, $agents, $exclude, $rocket['held'] );
+				// Autoloaded, like cleo_cache_rocket, so a page view reads
+				// both from memory and update_option writes only on change.
+				cleo_store()->set(
+					'cleo_coverage',
+					array(
+						'layer'      => $layer,
+						'page_cache' => $state['page_cache'],
+						'coverage'   => Cleo_Cache::coverage( $layer, $state, $agents ),
+					),
+					true
+				);
+			}
+		);
+	}
+);
+
+// admin_init also runs for anonymous admin-ajax.php requests, which must not
+// rewrite WP Rocket's files.
+add_action(
+	'admin_init',
+	function () {
+		if ( current_user_can( 'manage_options' ) ) {
+			cleo_safely( 'cleo_cache_sync' );
+		}
+	}
 );
 
 // ---------------------------------------------------------------------------
@@ -727,6 +790,283 @@ add_action(
 );
 
 // ---------------------------------------------------------------------------
+// Markdown copies of posts and pages for AI agents (1.7.0)
+// ---------------------------------------------------------------------------
+
+/**
+ * Whether the site admin turned on "Serve a Markdown copy of each published
+ * post and page". Only the wp-admin form writes this switch.
+ */
+function cleo_markdown_switch_on() {
+	$switches = Cleo_Capabilities::read_switches( cleo_store() );
+	return ! empty( $switches[ Cleo_Markdown::FEATURE ] );
+}
+
+/** Why copies are not served right now, or 'none' (Cleo_Markdown::state()). */
+function cleo_markdown_state() {
+	return Cleo_Markdown::state( Cleo_Markdown::detect_env() );
+}
+
+/**
+ * The facts Cleo_Markdown::eligible() reads, for one post.
+ *
+ * @param WP_Post $post The post.
+ */
+function cleo_markdown_post_facts( WP_Post $post ) {
+	return array(
+		'status'        => $post->post_status,
+		'type'          => $post->post_type,
+		'has_password'  => '' !== (string) $post->post_password,
+		'viewable'      => is_post_publicly_viewable( $post ),
+		'is_posts_page' => (int) get_option( 'page_for_posts' ) === (int) $post->ID,
+	);
+}
+
+/**
+ * The post a request for a copy names, set on parse_request, read on template_include.
+ *
+ * @param int|null $set The post id to remember, or null to read it.
+ */
+function cleo_markdown_request_post( $set = null ) {
+	static $post_id = 0;
+	if ( null !== $set ) {
+		$post_id = (int) $set;
+	}
+	return $post_id;
+}
+
+/*
+ * A request for /about.md: find the page it names and point the main query at
+ * that page, so WordPress, the theme and every plugin see an ordinary view of
+ * it. Left alone when another plugin's rewrite rule claimed the address or the
+ * path names no page, so the request stays the 404 it was before.
+ */
+add_action(
+	'parse_request',
+	function ( $wp ) {
+		if ( ! $wp instanceof WP || ! is_string( $wp->request ) ) {
+			return;
+		}
+		$plain = Cleo_Markdown::requested_path( $wp->request );
+		// WP::$request drops a trailing slash, so /about.md/ is told apart on the raw path.
+		$raw = isset( $_SERVER['REQUEST_URI'] ) ? (string) wp_parse_url( sanitize_url( wp_unslash( $_SERVER['REQUEST_URI'] ) ), PHP_URL_PATH ) : '';
+		if ( null === $plain || '.md' !== substr( $raw, -3 ) ) {
+			return;
+		}
+		cleo_safely(
+			function () use ( $wp, $plain ) {
+				if ( ! Cleo_Markdown::core_matched( (string) $wp->matched_query )
+					|| Cleo_Markdown::claimed( (array) $wp->query_vars )
+					|| ! cleo_markdown_switch_on() || 'none' !== cleo_markdown_state() ) {
+					return;
+				}
+				if ( '' === $plain ) {
+					$post_id = 'page' === get_option( 'show_on_front' ) ? (int) get_option( 'page_on_front' ) : 0;
+				} else {
+					$post_id = (int) url_to_postid( home_url( user_trailingslashit( $plain ) ) );
+				}
+				$post = $post_id ? get_post( $post_id ) : null;
+				if ( ! $post instanceof WP_Post || ! in_array( $post->post_type, Cleo_Markdown::POST_TYPES, true )
+					|| ! Cleo_Markdown::has_address( (string) get_permalink( $post ), home_url( '/' ) )
+					|| ! Cleo_Markdown::is_copy_address( $wp->request, (string) get_permalink( $post ), home_url( '/' ) ) ) {
+					return;
+				}
+				$wp->query_vars = 'page' === $post->post_type
+					? array( 'page_id' => $post->ID )
+					: array( 'p' => $post->ID );
+				cleo_markdown_request_post( $post->ID );
+				// Core would otherwise redirect /about.md to /about/.
+				remove_action( 'template_redirect', 'redirect_canonical' );
+			}
+		);
+	},
+	PHP_INT_MAX
+);
+
+/**
+ * Render the page the way WordPress is about to, and return it when it showed
+ * this post's content: array( head HTML, content HTML ), or null.
+ *
+ * Content is kept only as the page's own main loop printed it, after every
+ * the_content filter. So whatever keeps the content from a visitor keeps it
+ * from the copy too: a coming-soon or members template, a paywall inside
+ * the_content, a 503. A page builder that never calls the_content has no copy.
+ *
+ * @param string  $template The template WordPress chose, after every filter.
+ * @param WP_Post $post     The post.
+ */
+function cleo_markdown_render_page( string $template, WP_Post $post ) {
+	$content = null;
+	$keep    = function ( $html ) use ( $post, &$content ) {
+		// Not the_content run by an SEO plugin for a description: that is outside the loop.
+		if ( null === $content && in_the_loop() && is_main_query() && (int) get_the_ID() === (int) $post->ID ) {
+			$content = (string) $html;
+		}
+		return $html;
+	};
+	add_filter( 'the_content', $keep, PHP_INT_MAX );
+	ob_start();
+	load_template( $template, false );
+	$page = (string) ob_get_clean();
+	remove_filter( 'the_content', $keep, PHP_INT_MAX );
+	$end = stripos( $page, '</head>' );
+	if ( null === $content || false === $end || 200 !== http_response_code() ) {
+		return null;
+	}
+	if ( false !== strpos( $post->post_content, '<!--nextpage-->' ) ) {
+		// The page showed one part of a split post; the copy has them all.
+		rewind_posts();
+		while ( have_posts() ) {
+			the_post();
+			$content = (string) apply_filters( 'the_content', str_replace( '<!--nextpage-->', '', $post->post_content ) ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- core's own filter, applied as the theme would.
+		}
+	}
+	return array( substr( $page, 0, $end ), $content );
+}
+
+// Page caches replay a stored body as HTML, without the copy's headers.
+add_action(
+	'template_redirect',
+	function () {
+		if ( cleo_markdown_request_post() && ! defined( 'DONOTCACHEPAGE' ) ) {
+			define( 'DONOTCACHEPAGE', true ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedConstantFound -- the name every page cache reads.
+		}
+	},
+	0
+);
+
+/*
+ * Last on template_include: every template_redirect has run, and every plugin
+ * that swaps the template (coming soon, members only) has had its say. A
+ * request that names a page but may not have its copy gets a 404, never the
+ * HTML page at a .md address.
+ */
+add_filter(
+	'template_include',
+	function ( $template ) {
+		$post_id = cleo_markdown_request_post();
+		if ( ! $post_id ) {
+			return $template;
+		}
+		$response = null;
+		$level    = ob_get_level();
+		cleo_safely(
+			function () use ( $template, $post_id, &$response ) {
+				$post = get_post( $post_id );
+				if ( ! is_string( $template ) || '' === $template || ! $post instanceof WP_Post
+					|| ! is_singular() || (int) get_queried_object_id() !== $post_id
+					|| ! Cleo_Markdown::eligible( cleo_markdown_post_facts( $post ) ) ) {
+					return;
+				}
+				$permalink = (string) get_permalink( $post );
+				$page      = cleo_markdown_render_page( $template, $post );
+				if ( null === $page || ! Cleo_Markdown::head_allows( $page[0], $permalink, headers_list() ) ) {
+					return;
+				}
+				$response = array(
+					'headers' => Cleo_Markdown::headers( $permalink, is_user_logged_in() ),
+					'body'    => Cleo_Markdown::document(
+						wp_strip_all_tags( html_entity_decode( get_the_title( $post ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ),
+						$permalink,
+						(string) get_post_modified_time( 'c', true, $post ),
+						Cleo_Html_To_Markdown::convert( $page[1], $permalink )
+					),
+				);
+			}
+		);
+		// Another plugin may have thrown with the page still held.
+		while ( ob_get_level() > $level ) {
+			ob_end_clean();
+		}
+		if ( headers_sent() ) {
+			// Something printed early: without our headers the copy would be read as HTML.
+			exit;
+		}
+		if ( null === $response ) {
+			status_header( 404 );
+			nocache_headers();
+			header( 'Content-Type: text/plain; charset=utf-8' );
+			header( 'X-Robots-Tag: noindex' );
+			echo 'Not found';
+			exit;
+		}
+		status_header( 200 );
+		foreach ( $response['headers'] as $name => $value ) {
+			header( $name . ': ' . $value );
+		}
+		echo $response['body']; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Markdown, sent as text/markdown with nosniff.
+		exit;
+	},
+	PHP_INT_MAX
+);
+
+/**
+ * The head link. The whole <head> is held from the first wp_head callback to
+ * the last, so the decision sees what every SEO plugin printed (noindex, a
+ * canonical elsewhere, another plugin's Markdown link) before the link is
+ * added. If another plugin left an output buffer open in between, the head is
+ * left exactly as printed and no link is added.
+ *
+ * @param int|null $start The buffer level just opened, 0 to forget it, or null to read it.
+ */
+function cleo_markdown_head_buffer( $start = null ) {
+	static $level = 0;
+	if ( null !== $start ) {
+		$level = (int) $start;
+	}
+	return $level;
+}
+
+add_action(
+	'wp_head',
+	function () {
+		if ( cleo_markdown_request_post() || ! is_singular( Cleo_Markdown::POST_TYPES ) ) {
+			return;
+		}
+		cleo_safely(
+			function () {
+				$post = get_queried_object();
+				if ( ! $post instanceof WP_Post || ! cleo_markdown_switch_on() || 'none' !== cleo_markdown_state()
+					|| ! Cleo_Markdown::eligible( cleo_markdown_post_facts( $post ) )
+					|| ! Cleo_Markdown::has_address( (string) get_permalink( $post ), home_url( '/' ) ) ) {
+					return;
+				}
+				ob_start();
+				cleo_markdown_head_buffer( ob_get_level() );
+			}
+		);
+	},
+	PHP_INT_MIN
+);
+
+add_action(
+	'wp_head',
+	function () {
+		$level = cleo_markdown_head_buffer();
+		if ( ! $level ) {
+			return;
+		}
+		cleo_markdown_head_buffer( 0 );
+		if ( ob_get_level() !== $level ) {
+			return;
+		}
+		$head = (string) ob_get_clean();
+		$link = '';
+		cleo_safely(
+			function () use ( $head, &$link ) {
+				$post      = get_queried_object();
+				$permalink = (string) get_permalink( $post );
+				if ( ! Cleo_Markdown::names_copy( $head ) && Cleo_Markdown::head_allows( $head, $permalink, headers_list() ) ) {
+					$link = Cleo_Markdown::link_tag( Cleo_Markdown::md_url( $permalink, home_url( '/' ) ) );
+				}
+			}
+		);
+		echo $head . $link; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- the head other code printed, unchanged, plus a link built with esc_url.
+	},
+	PHP_INT_MAX
+);
+
+// ---------------------------------------------------------------------------
 // Cron: poll config, ship the queue
 // ---------------------------------------------------------------------------
 
@@ -746,6 +1086,10 @@ add_action(
 					cleo_llms_sync();
 				}
 				cleo_llms_mark_rules();
+
+				// Cheap when nothing changed: a hash comparison. A new crawler
+				// list from the check-in reaches WP Rocket here.
+				cleo_cache_sync();
 
 				$sender = new Cleo_Sender( cleo_queue(), $config, cleo_http(), cleo_store() );
 
@@ -776,6 +1120,9 @@ add_action(
 						break;
 					}
 				}
+
+				// Page views read this instead of counting the table.
+				cleo_queue()->remember_count();
 			}
 		);
 	}
@@ -816,15 +1163,17 @@ add_action(
 				wp_register_script(
 					'cleo-form-block',
 					plugins_url( 'assets/cleo-form-block.js', CLEO_WP_FILE ),
-					array( 'wp-blocks', 'wp-element', 'wp-components', 'wp-block-editor' ),
+					array( 'wp-blocks', 'wp-element', 'wp-components', 'wp-block-editor', 'wp-i18n' ),
 					CLEO_WP_VERSION,
 					true
 				);
+				wp_set_script_translations( 'cleo-form-block', 'cleo-by-regenai' );
+				// apiVersion and title match assets/cleo-form-block.js.
 				register_block_type(
 					'cleo/form',
 					array(
-						'api_version'     => 2,
-						'title'           => 'CLEO form',
+						'api_version'     => 3,
+						'title'           => __( 'CLEO form', 'cleo-by-regenai' ),
 						'category'        => 'widgets',
 						'attributes'      => array(
 							'formId' => array(

@@ -76,9 +76,15 @@ class Cleo_Elementor_Documents implements Cleo_Change_Adapter {
 		$this->undoing       = $undoing;
 	}
 
-	/** The Elementor versions this plugin has been run against: from TESTED_MIN up to, not including, TESTED_MAX_EXCLUSIVE. */
-	const TESTED_MIN           = '3.25.11';
-	const TESTED_MAX_EXCLUSIVE = '4.4.0';
+	/**
+	 * The oldest Elementor run through the integration harness, and the next
+	 * major, which is refused until it has been run too (Cleo_Vendor_Gate).
+	 */
+	const MIN_VERSION   = '3.25.11';
+	const BELOW_VERSION = '5.0.0';
+
+	/** The document methods this class calls. */
+	const DOCUMENT_API = array( 'is_built_with_elementor', 'is_editable_by_current_user', 'get_elements_data', 'save' );
 
 	/** The deepest nesting and the most nodes a tree may have and still be read. */
 	const MAX_DEPTH = 32;
@@ -92,20 +98,68 @@ class Cleo_Elementor_Documents implements Cleo_Change_Adapter {
 		return defined( 'ELEMENTOR_VERSION' ) && class_exists( '\Elementor\Plugin' );
 	}
 
-	/** Whether a version lies in the tested range. */
-	private static function supported( string $version ): bool {
-		return version_compare( $version, self::TESTED_MIN, '>=' ) && version_compare( $version, self::TESTED_MAX_EXCLUSIVE, '<' );
+	/** Whether a version lies within the bounds. */
+	public static function supported( ?string $version ): bool {
+		return Cleo_Vendor_Gate::in_bounds( $version, self::MIN_VERSION, self::BELOW_VERSION );
 	}
 
 	/**
-	 * Capability facts: Elementor active, then its version in the tested range.
+	 * The Elementor objects and methods this class calls, on the live plugin.
+	 * A document's own methods are checked when it is loaded (load()).
+	 */
+	protected static function api_ok(): bool {
+		$elementor = \Elementor\Plugin::$instance;
+		$managers  = array(
+			'documents'        => 'get',
+			'widgets_manager'  => 'get_widget_types',
+			'elements_manager' => 'get_element_types',
+		);
+		if ( ! is_object( $elementor ) ) {
+			return false;
+		}
+		foreach ( $managers as $property => $method ) {
+			$manager = isset( $elementor->$property ) ? $elementor->$property : null;
+			if ( ! is_object( $manager ) || ! method_exists( $manager, $method ) ) {
+				return false;
+			}
+		}
+		return array() === Cleo_Vendor_Gate::missing( array( '\Elementor\Core\Files\CSS\Post::create', '\Elementor\Core\Files\CSS\Post::update' ) );
+	}
+
+	/** Whether CLEO's server refused the active Elementor Pro version. */
+	public static function pro_refused(): bool {
+		return defined( 'ELEMENTOR_PRO_VERSION' ) && Cleo_Vendor_Gate::refused( 'elementor_pro', (string) ELEMENTOR_PRO_VERSION );
+	}
+
+	/**
+	 * 'ok', 'inactive', 'untested' (outside the bounds), 'refused' (CLEO's
+	 * server asked this site to refuse this version) or 'api_missing'.
+	 */
+	public static function state(): string {
+		if ( ! self::active() ) {
+			return 'inactive';
+		}
+		$version = (string) ELEMENTOR_VERSION;
+		if ( ! self::supported( $version ) ) {
+			return 'untested';
+		}
+		if ( Cleo_Vendor_Gate::refused( 'elementor', $version ) || self::pro_refused() ) {
+			return 'refused';
+		}
+		return static::api_ok() ? 'ok' : 'api_missing';
+	}
+
+	/**
+	 * Capability facts: Elementor active, its version within the bounds and
+	 * not refused, then every call it needs present.
 	 *
 	 * @return array
 	 */
 	public static function facts(): array {
 		$active       = self::active();
 		$version      = $active ? (string) ELEMENTOR_VERSION : null;
-		$supported    = $active && self::supported( $version );
+		$state        = static::state();
+		$supported    = 'ok' === $state;
 		$integrations = array();
 		if ( $active ) {
 			$integrations[] = array(
@@ -117,15 +171,15 @@ class Cleo_Elementor_Documents implements Cleo_Change_Adapter {
 				$integrations[] = array(
 					'id'        => 'elementor_pro',
 					'version'   => (string) ELEMENTOR_PRO_VERSION,
-					'supported' => true,
+					'supported' => ! self::pro_refused(),
 				);
 			}
 		}
 		return array(
 			'implemented'  => true,
 			'dependency'   => $active,
-			'version'      => ! $active || $supported,
-			'api'          => true,
+			'version'      => ! $active || 'ok' === $state || 'api_missing' === $state,
+			'api'          => 'api_missing' !== $state,
 			'owner'        => true,
 			'permission'   => true,
 			'integrations' => $integrations,
@@ -147,6 +201,11 @@ class Cleo_Elementor_Documents implements Cleo_Change_Adapter {
 		$document  = false === $post_type ? false : \Elementor\Plugin::$instance->documents->get( $post_id );
 		if ( ! $document ) {
 			return Cleo_REST::error( 'cleo_not_found', 404 );
+		}
+		foreach ( self::DOCUMENT_API as $method ) {
+			if ( ! method_exists( $document, $method ) ) {
+				return Cleo_REST::error( 'cleo_dependency_unavailable', 503 );
+			}
 		}
 		if ( ! $document->is_built_with_elementor() ) {
 			return Cleo_REST::error( 'cleo_unsupported', 422, array( 'reason' => 'target' ) );
@@ -234,8 +293,8 @@ class Cleo_Elementor_Documents implements Cleo_Change_Adapter {
 		if ( ! self::active() ) {
 			return Cleo_REST::error( 'cleo_unsupported', 422, array( 'reason' => 'dependency_missing' ) );
 		}
-		// Never write through an Elementor this plugin has not been run against.
-		if ( ! self::supported( (string) ELEMENTOR_VERSION ) ) {
+		// Never write through an Elementor outside the bounds, refused by CLEO, or missing a call.
+		if ( 'ok' !== static::state() ) {
 			return Cleo_REST::error( 'cleo_dependency_unavailable', 503 );
 		}
 		// Elementor refuses to save these two (User::is_current_user_can_edit()).

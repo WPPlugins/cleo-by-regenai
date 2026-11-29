@@ -30,6 +30,10 @@ class Cleo_SEO_Core implements Cleo_SEO_Adapter {
 		if ( ! in_array( $field, self::FIELDS, true ) ) {
 			return false;
 		}
+		// A plugin or theme that already prints this field keeps it (Cleo_SEO_Neighbours).
+		if ( in_array( $field, Cleo_SEO_Neighbours::taken(), true ) ) {
+			return false;
+		}
 		// A block theme's <title> comes from wp_get_document_title() whether or
 		// not the theme declares title-tag, so both print what CLEO stores.
 		return 'title' !== $field || current_theme_supports( 'title-tag' )

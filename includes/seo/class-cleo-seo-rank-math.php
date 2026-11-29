@@ -15,9 +15,17 @@ defined( 'ABSPATH' ) || exit;
 
 class Cleo_SEO_Rank_Math implements Cleo_SEO_Adapter {
 
-	/** First tested release, and the first release NOT tested (exclusive). */
-	const TESTED_MIN = '1.0.281';
-	const TESTED_MAX = '1.1.0';
+	/**
+	 * The oldest release run through the integration harness, and the next
+	 * major, which is refused until it has been run too (Cleo_Vendor_Gate).
+	 */
+	const MIN_VERSION   = '1.0.281';
+	const BELOW_VERSION = '2.0';
+
+	/** The one Rank Math call; its fields are written through core metadata (Cleo_Vendor_Gate::missing). */
+	const API = array(
+		'RankMath\\Helper::is_module_active',
+	);
 
 	const OPTION_TITLES = 'rank-math-options-titles';
 
@@ -32,9 +40,12 @@ class Cleo_SEO_Rank_Math implements Cleo_SEO_Adapter {
 	);
 
 	public static function supported_version( ?string $version ): bool {
-		return null !== $version
-			&& version_compare( $version, self::TESTED_MIN, '>=' )
-			&& version_compare( $version, self::TESTED_MAX, '<' );
+		return Cleo_Vendor_Gate::in_bounds( $version, self::MIN_VERSION, self::BELOW_VERSION );
+	}
+
+	/** The names in API this install does not define. */
+	public static function api_missing(): array {
+		return Cleo_Vendor_Gate::missing( self::API );
 	}
 
 	public function id(): string {

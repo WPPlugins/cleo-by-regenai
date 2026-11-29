@@ -45,6 +45,7 @@ class Cleo_Capabilities {
 			'swiper_compat',
 			'seo_fields',
 			'llms_txt',
+			'markdown_pages',
 			'robots_sitemap',
 			'xml_sitemap',
 			'canonical_link',
@@ -173,6 +174,7 @@ class Cleo_Capabilities {
 				'swiper_compat'         => $none,
 				'seo_fields'            => array( 'Cleo_SEO_Owners', 'facts' ),
 				'llms_txt'              => array( __CLASS__, 'llms_txt' ),
+				'markdown_pages'        => array( __CLASS__, 'markdown_pages' ),
 			),
 			$site
 		);
@@ -194,6 +196,27 @@ class Cleo_Capabilities {
 			'version'      => true,
 			'api'          => true,
 			'owner'        => 'none' === $owner,
+			'permission'   => true,
+			'integrations' => array(),
+		);
+	}
+
+	/**
+	 * Markdown copies need no other plugin. Elementor's Agent Ready serving
+	 * them already is an owner conflict; Plain permalinks mean the web server
+	 * never hands WordPress a .md address. The caller passes Cleo_Markdown::state()
+	 * as $env['markdown_state'].
+	 *
+	 * @param array $env The build() environment.
+	 */
+	public static function markdown_pages( array $env = array() ): array {
+		$state = isset( $env['markdown_state'] ) ? (string) $env['markdown_state'] : 'none';
+		return array(
+			'implemented'  => true,
+			'dependency'   => true,
+			'version'      => true,
+			'api'          => 'plain_permalinks' !== $state,
+			'owner'        => 'elementor' !== $state,
 			'permission'   => true,
 			'integrations' => array(),
 		);
@@ -312,7 +335,8 @@ class Cleo_Capabilities {
 	 *
 	 * @param object $store Cleo_Store or Cleo_Array_Store.
 	 * @param array  $env   plugin_version, wordpress_version, home_url, site_url, blog_id, multisite,
-	 *                      and optionally llms_owner (Cleo_Llms::owner()).
+	 *                      and optionally llms_owner (Cleo_Llms::owner()) and
+	 *                      markdown_state (Cleo_Markdown::state()).
 	 */
 	public static function build( $store, array $env ): array {
 		$switches = self::read_switches( $store );

@@ -21,9 +21,22 @@ defined( 'ABSPATH' ) || exit;
 
 class Cleo_SEO_TSF implements Cleo_SEO_Adapter {
 
-	/** First tested release, and the first release NOT tested (exclusive). */
-	const TESTED_MIN = '5.2.0';
-	const TESTED_MAX = '5.3.0';
+	/**
+	 * The oldest release run through the integration harness, and the next
+	 * major, which is refused until it has been run too (Cleo_Vendor_Gate).
+	 */
+	const MIN_VERSION   = '5.2.0';
+	const BELOW_VERSION = '6.0';
+
+	/** Every vendor function, class and method this adapter calls (Cleo_Vendor_Gate::missing). */
+	const API = array(
+		'The_SEO_Framework\\Data\\Plugin::get_option',
+		'The_SEO_Framework\\Data\\Plugin::update_option',
+		'The_SEO_Framework\\Data\\Plugin\\Post::get_meta_item',
+		'The_SEO_Framework\\Data\\Plugin\\Post::update_single_meta_item',
+		'The_SEO_Framework\\Data\\Plugin\\Term::get_meta_item',
+		'The_SEO_Framework\\Data\\Plugin\\Term::update_single_meta_item',
+	);
 
 	const POST_KEYS = array(
 		'title'       => '_genesis_title',
@@ -45,9 +58,12 @@ class Cleo_SEO_TSF implements Cleo_SEO_Adapter {
 	const AUX_NO_BLOGNAME = 'title_no_blogname';
 
 	public static function supported_version( ?string $version ): bool {
-		return null !== $version
-			&& version_compare( $version, self::TESTED_MIN, '>=' )
-			&& version_compare( $version, self::TESTED_MAX, '<' );
+		return Cleo_Vendor_Gate::in_bounds( $version, self::MIN_VERSION, self::BELOW_VERSION );
+	}
+
+	/** The names in API this install does not define. */
+	public static function api_missing(): array {
+		return Cleo_Vendor_Gate::missing( self::API );
 	}
 
 	public function id(): string {

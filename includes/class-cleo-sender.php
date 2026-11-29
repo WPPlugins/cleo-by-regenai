@@ -12,7 +12,8 @@
  *                       burns the client's cron and never succeeds
  *   401 bad key         STOP and tell the admin. Retrying cannot fix a wrong
  *                       key, and silently continuing leaves a site that looks
- *                       installed but reports nothing
+ *                       installed but reports nothing. Nothing is sent again
+ *                       until a check-in accepts the key or a new one is saved
  *   429 rate limited    keep the rows, back off
  *   network error       keep the rows, back off
  *
@@ -62,6 +63,12 @@ class Cleo_Sender {
 		try {
 			if ( ! $this->config->is_ready() ) {
 				return 'not_configured';
+			}
+			if ( $this->store->get( 'cleo_auth_failed', 0 ) ) {
+				// The key was rejected. Sending again cannot fix it, so wait
+				// for a check-in to accept it (Cleo_Config backs those off) or
+				// for the admin to save a new key.
+				return 'unauthorized';
 			}
 			if ( $this->circuit_is_open( $now ) ) {
 				return 'circuit_open';
@@ -127,8 +134,10 @@ class Cleo_Sender {
 
 		if ( 401 === $code ) {
 			// Sticky: retrying cannot fix a wrong key, and a site that keeps
-			// trying looks healthy while reporting nothing.
-			$this->store->set( 'cleo_auth_failed', 1 );
+			// trying looks healthy while reporting nothing. Capture stops and a
+			// check-in is due in five minutes, which turns both back on if the
+			// key works again.
+			$this->config->key_rejected( $now );
 			$this->open_circuit( $now );
 			return 'unauthorized';
 		}

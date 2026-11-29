@@ -39,7 +39,8 @@ class Cleo_SEO_Values {
 		}
 		if ( false !== strpos( $value, '%%' )
 			|| false !== strpos( $value, '%|%' )
-			|| 1 === preg_match( '/%[^\s%]+%/', $value )
+			// A variable name between percent signs (%title%, %customfield(x)%), never "20%-30%".
+			|| 1 === preg_match( '/%[A-Za-z_][A-Za-z0-9_]*(\([^()%]*\))?%/', $value )
 			|| 1 === preg_match( '/#[A-Za-z_]/', $value ) ) {
 			return Cleo_REST::error( 'cleo_invalid_request', 400, array( 'reason' => 'template_syntax' ) );
 		}
@@ -70,10 +71,30 @@ class Cleo_SEO_Values {
 		$host = strtolower( $parts['host'] );
 		$home = wp_parse_url( home_url() );
 		$own  = is_array( $home ) && isset( $home['host'] ) ? strtolower( $home['host'] ) : '';
-		if ( $host === $own || in_array( $host, array_map( 'strtolower', $allowed_hosts ), true ) ) {
+		// The site's own address is its host with its scheme and port: another scheme or port is another site.
+		if ( $host === $own && self::same_origin( $parts, $home ) ) {
+			return true;
+		}
+		if ( $host !== $own && in_array( $host, array_map( 'strtolower', $allowed_hosts ), true ) ) {
 			return true;
 		}
 		return Cleo_REST::error( 'cleo_unsupported', 422, array( 'reason' => 'external_canonical' ) );
+	}
+
+	/**
+	 * Whether two parsed URLs share a scheme and an effective port (an absent
+	 * port is the scheme's default).
+	 */
+	private static function same_origin( array $a, array $b ): bool {
+		$scheme_a = isset( $a['scheme'] ) ? strtolower( $a['scheme'] ) : '';
+		$scheme_b = isset( $b['scheme'] ) ? strtolower( $b['scheme'] ) : '';
+		if ( $scheme_a !== $scheme_b ) {
+			return false;
+		}
+		$default = 'https' === $scheme_a ? 443 : 80;
+		$port_a  = isset( $a['port'] ) ? (int) $a['port'] : $default;
+		$port_b  = isset( $b['port'] ) ? (int) $b['port'] : $default;
+		return $port_a === $port_b;
 	}
 
 	/**

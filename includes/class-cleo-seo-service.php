@@ -32,7 +32,8 @@ class Cleo_SEO_Service {
 
 	/**
 	 * The adapter to read and write through, or why there is none: two owners,
-	 * SEOPress with its Titles module off, or an untested owner version.
+	 * an owner version outside the bounds or refused by CLEO, a vendor call
+	 * that is gone, or SEOPress with its Titles module off.
 	 *
 	 * @return Cleo_SEO_Adapter|WP_Error
 	 */
@@ -41,6 +42,20 @@ class Cleo_SEO_Service {
 		$owner  = $owners::owner();
 		if ( 'conflict' === $owner ) {
 			return self::unsupported( 'owner_conflict' );
+		}
+		if ( 'none' !== $owner ) {
+			$found = $owners::detected();
+			$state = $owners::state( $owner, $found[0]['version'] );
+			if ( 'no_adapter' === $state ) {
+				// A plugin or theme printing every field itself (Cleo_SEO_Neighbours).
+				return self::unsupported( 'owner_conflict' );
+			}
+			if ( 'api_missing' === $state ) {
+				return self::unsupported( 'unsupported_api' );
+			}
+			if ( 'ok' !== $state ) {
+				return self::unsupported( 'unsupported_version' );
+			}
 		}
 		if ( 'seopress' === $owner && ! Cleo_SEO_SEOPress::titles_enabled() ) {
 			return self::unsupported( 'owner_output_disabled' );

@@ -50,19 +50,47 @@ class Cleo_SEO_Owners {
 		return $out;
 	}
 
+	/** The vendor names an adapter class calls that this install lacks. Tests override this. */
+	protected static function api_missing( string $class ): array {
+		return $class::api_missing();
+	}
+
 	/**
-	 * Detected owners as [{id, version, supported}], sorted by id.
+	 * Why CLEO may or may not write through an owner at this version: 'ok',
+	 * 'untested' (outside the adapter's bounds), 'refused' (CLEO's server
+	 * asked this site to refuse it) or 'api_missing' (a call it makes is gone).
+	 */
+	public static function state( string $id, ?string $version ): string {
+		if ( ! isset( self::ADAPTERS[ $id ] ) ) {
+			// A neighbour printing every field (Cleo_SEO_Neighbours): CLEO has no adapter for it.
+			return 'no_adapter';
+		}
+		$class = self::ADAPTERS[ $id ];
+		if ( ! $class::supported_version( $version ) ) {
+			return 'untested';
+		}
+		if ( Cleo_Vendor_Gate::refused( $id, $version ) ) {
+			return 'refused';
+		}
+		return array() === static::api_missing( $class ) ? 'ok' : 'api_missing';
+	}
+
+	/**
+	 * Detected owners as [{id, version, supported}], sorted by id. A neighbour
+	 * printing every field counts as an owner without an adapter.
 	 */
 	public static function detected(): array {
 		$env = static::environment();
+		foreach ( Cleo_SEO_Neighbours::full() as $id ) {
+			$env[ $id ] = null;
+		}
 		ksort( $env );
 		$out = array();
 		foreach ( $env as $id => $version ) {
-			$class = self::ADAPTERS[ $id ];
 			$out[] = array(
 				'id'        => $id,
 				'version'   => $version,
-				'supported' => $class::supported_version( $version ),
+				'supported' => 'ok' === static::state( $id, $version ),
 			);
 		}
 		return $out;
@@ -78,8 +106,8 @@ class Cleo_SEO_Owners {
 	}
 
 	/**
-	 * The adapter to write through, or null on a conflict, an untested version,
-	 * or SEOPress with its Titles module off.
+	 * The adapter to write through, or null on a conflict, a version that is
+	 * not 'ok' (state()), or SEOPress with its Titles module off.
 	 */
 	public static function adapter(): ?Cleo_SEO_Adapter {
 		$owner = static::owner();
@@ -124,21 +152,45 @@ class Cleo_SEO_Owners {
 		return $out;
 	}
 
+	/**
+	 * The detected owners plus each neighbour that prints only some fields,
+	 * so the report names every plugin whose output CLEO stepped around.
+	 */
+	private static function with_partial_neighbours( array $found ): array {
+		foreach ( Cleo_SEO_Neighbours::partial() as $id ) {
+			$found[] = array(
+				'id'        => $id,
+				'version'   => null,
+				'supported' => false,
+			);
+		}
+		usort(
+			$found,
+			function ( $a, $b ) {
+				return strcmp( $a['id'], $b['id'] );
+			}
+		);
+		return $found;
+	}
+
 	/** The seo_fields facts for Cleo_Capabilities. */
 	public static function facts(): array {
 		$found   = static::detected();
 		$owner   = static::owner();
 		$adapter = static::adapter();
 		$vendor  = 'none' !== $owner && 'conflict' !== $owner;
+		$state   = $vendor ? static::state( $owner, $found[0]['version'] ) : 'ok';
+		// An owner CLEO has no adapter for is someone else's output: an owner conflict.
+		$foreign = 'no_adapter' === $state;
 		return array(
 			'implemented'  => true,
 			'dependency'   => true,
-			'version'      => ! $vendor || $found[0]['supported'],
-			// Only SEOPress with its Titles module off lands here (no adapter, tested version, one owner).
-			'api'          => ! ( $vendor && null === $adapter && $found[0]['supported'] ),
-			'owner'        => 'conflict' !== $owner,
+			'version'      => $foreign || 'ok' === $state || 'api_missing' === $state,
+			// A missing vendor call, or SEOPress with its Titles module off (no adapter for a usable version).
+			'api'          => ! $vendor || $foreign || ( 'api_missing' !== $state && ! ( 'ok' === $state && null === $adapter ) ),
+			'owner'        => 'conflict' !== $owner && ! $foreign,
 			'permission'   => true,
-			'integrations' => $found,
+			'integrations' => static::with_partial_neighbours( $found ),
 			'details'      => array(
 				'owner'     => $owner,
 				// An object when empty, so the wire form is {} and never [].

@@ -30,14 +30,54 @@ class Cleo_Settings {
 	const HOSTNAME_PATTERN = '/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/';
 	const CAPABILITY = 'manage_options';
 
+	/** What this request's form post produced; null until it has been handled. */
+	private static $post_message = null;
+
 	public static function register() {
-		add_options_page(
+		$hook = add_options_page(
 			__( 'Cleo', 'cleo-by-regenai' ),
 			__( 'Cleo', 'cleo-by-regenai' ),
 			self::CAPABILITY,
 			self::PAGE_SLUG,
 			array( __CLASS__, 'render' )
 		);
+		// Handle a save on the page's load hook, before admin_notices runs, so
+		// the rejected-key notice reflects the key just saved rather than the
+		// one before it.
+		if ( $hook ) {
+			add_action(
+				'load-' . $hook,
+				function () {
+					cleo_safely( array( __CLASS__, 'process_post' ) );
+				}
+			);
+		}
+	}
+
+	/**
+	 * Handle whichever settings form was posted, once per request, and return
+	 * the message to show ('' when nothing was posted).
+	 */
+	public static function process_post() {
+		if ( null !== self::$post_message ) {
+			return self::$post_message;
+		}
+		$store   = cleo_store();
+		$message = self::handle_post( $store, cleo_config() );
+		if ( '' === $message ) {
+			$message = self::handle_helpers_post( $store );
+		}
+		if ( '' === $message ) {
+			$message = self::handle_site_settings_post( $store );
+		}
+		if ( '' === $message ) {
+			$message = self::handle_site_setting_off_post();
+		}
+		if ( '' === $message ) {
+			$message = self::handle_seo_hosts_post();
+		}
+		self::$post_message = $message;
+		return $message;
 	}
 
 	/**
@@ -68,6 +108,7 @@ class Cleo_Settings {
 			'visitor_tag'  => 'cleo_visitor_tag',
 			'form_capture' => 'cleo_form_capture',
 			'leadpipe'     => 'cleo_leadpipe',
+			'cache_bypass' => 'cleo_cache_bypass',
 		);
 	}
 
@@ -92,7 +133,8 @@ class Cleo_Settings {
 	}
 
 	/**
-	 * One switch row. $description is escaped here; pass plain text.
+	 * One switch row. $description is escaped here; pass plain text. A null
+	 * $status prints no status line.
 	 */
 	private static function render_switch( $field, $title, $label, $description, $checked, $status ) {
 		?>
@@ -104,13 +146,15 @@ class Cleo_Settings {
 					<?php echo esc_html( $label ); ?>
 				</label>
 				<p class="description"><?php echo esc_html( $description ); ?></p>
-				<p class="description"><strong><?php esc_html_e( 'Status:', 'cleo-by-regenai' ); ?></strong> <?php echo esc_html( self::status_text( $status ) ); ?></p>
+				<?php if ( null !== $status ) : ?>
+					<p class="description"><strong><?php esc_html_e( 'Status:', 'cleo-by-regenai' ); ?></strong> <?php echo esc_html( self::status_text( $status ) ); ?></p>
+				<?php endif; ?>
 			</td>
 		</tr>
 		<?php
 	}
 
-	/** Plain words for a security plugin that is known to switch Application Passwords off. */
+	/** Plain words for the security plugin whose setting is switching Application Passwords off. */
 	private static function security_hint( $plugin ) {
 		switch ( $plugin ) {
 			case 'wordfence':
@@ -186,16 +230,27 @@ class Cleo_Settings {
 				<a href="<?php echo esc_url( $terms ); ?>" target="_blank" rel="noopener"><?php esc_html_e( 'CLEO terms', 'cleo-by-regenai' ); ?></a>,
 				<a href="<?php echo esc_url( $privacy ); ?>" target="_blank" rel="noopener"><?php esc_html_e( 'CLEO privacy policy', 'cleo-by-regenai' ); ?></a>.
 			</p>
+			<?php if ( Cleo_Connection::creation_emails_on() ) : ?>
+				<p class="description">
+					<?php esc_html_e( 'WordPress emails the account you connect with each time an Application Password is added to it, unless a plugin or setting has turned those emails off. Connecting CLEO usually adds two (one when you approve, then the one CLEO keeps), so expect up to two emails titled "Application Password Created". You do not need to do anything.', 'cleo-by-regenai' ); ?>
+				</p>
+			<?php endif; ?>
 			<p class="description">
 				<?php esc_html_e( 'Disconnect opens that user\'s profile, where WordPress\'s Revoke button removes the Application Password. WordPress keeps the Application Password after the plugin is deactivated or deleted, so use Revoke (Users → Profile → Application Passwords) if you stop using CLEO.', 'cleo-by-regenai' ); ?>
 			</p>
+
+			<?php if ( in_array( true, array_column( $items, 'read_only' ), true ) ) : ?>
+				<div class="notice notice-warning inline">
+					<p><?php esc_html_e( 'Kadence Security has made CLEO\'s Application Password read-only, so CLEO can read your site but every change it makes will fail. Disconnect, then connect CLEO again and leave "Read Only" unticked.', 'cleo-by-regenai' ); ?></p>
+				</div>
+			<?php endif; ?>
 
 			<?php if ( ! empty( $blockers ) ) : ?>
 				<div class="notice notice-warning inline">
 					<?php foreach ( $blockers as $code ) : ?>
 						<p><?php echo esc_html( self::blocker_text( $code ) ); ?></p>
 					<?php endforeach; ?>
-					<?php foreach ( Cleo_Connection::detect_security_plugins() as $plugin ) : ?>
+					<?php foreach ( Cleo_Connection::detect_responsible() as $plugin ) : ?>
 						<?php $hint = self::security_hint( $plugin ); ?>
 						<?php if ( '' !== $hint ) : ?>
 							<p><?php echo esc_html( $hint ); ?></p>
@@ -271,6 +326,24 @@ class Cleo_Settings {
 		foreach ( $feature['integrations'] as $integration ) {
 			$label   = isset( $labels[ $integration['id'] ] ) ? $labels[ $integration['id'] ] : $integration['id'];
 			$names[] = trim( $label . ' ' . (string) $integration['version'] );
+		}
+		$ids = array_column( $feature['integrations'], 'id' );
+		if ( in_array( 'elementor', $ids, true ) && in_array( $feature['reason'], array( 'unsupported_version', 'unsupported_api' ), true ) ) {
+			$named = $names[ array_search( 'elementor', $ids, true ) ];
+			$state = Cleo_Elementor_Documents::state();
+			if ( 'refused' === $state ) {
+				if ( Cleo_Elementor_Documents::pro_refused() && in_array( 'elementor_pro', $ids, true ) ) {
+					$named = $names[ array_search( 'elementor_pro', $ids, true ) ];
+				}
+				/* translators: %s: Elementor and its version. */
+				return sprintf( __( 'CLEO has paused page changes through %s while it fixes a problem with this version.', 'cleo-by-regenai' ), $named );
+			}
+			if ( 'api_missing' === $state ) {
+				/* translators: %s: Elementor and its version. */
+				return sprintf( __( '%s has changed in a way CLEO cannot write through yet.', 'cleo-by-regenai' ), $named );
+			}
+			/* translators: %s: Elementor and its version. */
+			return sprintf( __( '%s has not been tested with CLEO yet.', 'cleo-by-regenai' ), $named );
 		}
 		if ( $names ) {
 			/* translators: %s: plugin names, comma separated. */
@@ -459,14 +532,32 @@ class Cleo_Settings {
 			case 'plain_permalinks':
 				return __( 'Your permalinks are set to Plain, so WordPress does not serve a robots.txt.', 'cleo-by-regenai' );
 			case 'sitemap_plugin':
-				return __( 'Jetpack provides your sitemap.', 'cleo-by-regenai' );
+				$ids = isset( $env['sitemap_plugins'] ) && is_array( $env['sitemap_plugins'] ) ? array_keys( $env['sitemap_plugins'] ) : array();
+				if ( ! empty( $env['jetpack_sitemaps'] ) ) {
+					$ids[] = 'jetpack';
+				}
+				sort( $ids, SORT_STRING );
+				if ( count( $ids ) > 1 ) {
+					/* translators: %s: sitemap plugin names joined with "and". */
+					return sprintf( __( '%s provide your sitemap.', 'cleo-by-regenai' ), self::names( $ids ) );
+				}
+				/* translators: %s: a sitemap plugin name. */
+				return sprintf( __( '%s provides your sitemap.', 'cleo-by-regenai' ), self::names( $ids ? $ids : array( 'jetpack' ) ) );
 			case 'seo_plugin':
-				$found = isset( $env['seo_plugins'] ) && is_array( $env['seo_plugins'] ) ? $env['seo_plugins'] : array();
-				if ( 1 !== count( $found ) ) {
+				if ( isset( $env['seo_owner'] ) && 'conflict' === $env['seo_owner'] ) {
 					return __( 'More than one SEO plugin is active, so CLEO leaves this alone.', 'cleo-by-regenai' );
 				}
+				$found = isset( $env['seo_plugins'] ) && is_array( $env['seo_plugins'] ) ? array_column( $env['seo_plugins'], 'id' ) : array();
+				$ids   = array_values( array_unique( array_merge( $found, isset( $env['canonical_printers'] ) && is_array( $env['canonical_printers'] ) ? $env['canonical_printers'] : array() ) ) );
+				if ( array() === $ids ) {
+					return __( 'An SEO plugin manages this.', 'cleo-by-regenai' );
+				}
+				if ( count( $ids ) > 1 ) {
+					/* translators: %s: SEO plugin or theme names joined with "and". */
+					return sprintf( __( '%s manage this.', 'cleo-by-regenai' ), self::names( $ids ) );
+				}
 				/* translators: %s: an SEO plugin name. */
-				return sprintf( __( '%s manages this.', 'cleo-by-regenai' ), self::owner_name( (string) $found[0]['id'] ) );
+				return sprintf( __( '%s manages this.', 'cleo-by-regenai' ), self::owner_name( (string) $ids[0] ) );
 		}
 		return '';
 	}
@@ -594,8 +685,42 @@ class Cleo_Settings {
 			'aioseo'            => 'All in One SEO',
 			'seopress'          => 'SEOPress',
 			'the_seo_framework' => 'The SEO Framework',
+			'slim_seo'          => 'Slim SEO',
+			'smartcrawl'        => 'SmartCrawl',
+			'squirrly'          => 'Squirrly SEO',
+			'jetpack_seo'       => 'Jetpack SEO',
+			'genesis'           => 'Genesis',
+			'divi'              => 'Divi',
+			'avada'             => 'Avada',
+			'jetpack'           => 'Jetpack',
+			'xml_sitemap_feed'  => 'XML Sitemap & Google News',
+			'google_sitemap_generator' => 'XML Sitemap Generator for Google',
 		);
 		return isset( $names[ $id ] ) ? $names[ $id ] : $id;
+	}
+
+	/** Product names joined as "A, B and C". */
+	private static function names( array $ids ): string {
+		$names = array_map( array( __CLASS__, 'owner_name' ), array_values( $ids ) );
+		$last  = array_pop( $names );
+		return array() === $names ? (string) $last : implode( ', ', $names ) . ' ' . __( 'and', 'cleo-by-regenai' ) . ' ' . $last;
+	}
+
+	/** Fields as "title, description and canonical link", in that order. */
+	private static function field_list( array $fields ): string {
+		$words = array(
+			'title'       => __( 'title', 'cleo-by-regenai' ),
+			'description' => __( 'description', 'cleo-by-regenai' ),
+			'canonical'   => __( 'canonical link', 'cleo-by-regenai' ),
+		);
+		$out   = array();
+		foreach ( $words as $field => $word ) {
+			if ( in_array( $field, $fields, true ) ) {
+				$out[] = $word;
+			}
+		}
+		$last = array_pop( $out );
+		return array() === $out ? (string) $last : implode( ', ', $out ) . ' ' . __( 'and', 'cleo-by-regenai' ) . ' ' . $last;
 	}
 
 	/**
@@ -605,9 +730,31 @@ class Cleo_Settings {
 	 * @param array $feature seo_feature() output.
 	 */
 	public static function seo_status( array $feature ): string {
-		$found = $feature['integrations'];
+		// A plugin or theme printing only some fields is not an owner: CLEO keeps the rest (Cleo_SEO_Neighbours).
+		$partial = Cleo_SEO_Neighbours::partial();
+		$found   = array_values(
+			array_filter(
+				$feature['integrations'],
+				function ( $item ) use ( $partial ) {
+					return ! in_array( $item['id'], $partial, true );
+				}
+			)
+		);
 		if ( empty( $found ) ) {
+			if ( array() !== $partial ) {
+				$printed = Cleo_SEO_Neighbours::printed();
+				$fields  = array();
+				foreach ( $partial as $id ) {
+					$fields = array_merge( $fields, $printed[ $id ] );
+				}
+				/* translators: 1: SEO plugin or theme names, 2: the fields they print, such as "description". */
+				return sprintf( __( '%1$s prints its own %2$s, so CLEO leaves that alone and stores and prints the rest itself.', 'cleo-by-regenai' ), self::names( $partial ), self::field_list( $fields ) );
+			}
 			return __( 'No SEO plugin detected. CLEO stores the values and prints them itself.', 'cleo-by-regenai' );
+		}
+		if ( 1 === count( $found ) && in_array( $found[0]['id'], Cleo_SEO_Neighbours::full(), true ) ) {
+			/* translators: %s: an SEO plugin or theme name. */
+			return sprintf( __( '%s prints its own title, description and canonical link, so CLEO does not change them.', 'cleo-by-regenai' ), self::owner_name( $found[0]['id'] ) );
 		}
 		if ( count( $found ) > 1 ) {
 			$names = array_map(
@@ -626,9 +773,19 @@ class Cleo_Settings {
 		}
 		$name  = self::owner_name( $found[0]['id'] );
 		$named = trim( $name . ' ' . (string) $found[0]['version'] );
-		if ( 'unsupported_version' === $feature['reason'] ) {
+		$owners = Cleo_SEO_Service::$owners;
+		$state  = $owners::state( (string) $found[0]['id'], $found[0]['version'] );
+		if ( 'refused' === $state ) {
+			/* translators: %s: SEO plugin name and version. */
+			return sprintf( __( 'CLEO has paused SEO field changes through %s while it fixes a problem with this version.', 'cleo-by-regenai' ), $named );
+		}
+		if ( 'untested' === $state ) {
 			/* translators: %s: SEO plugin name and version. */
 			return sprintf( __( '%s has not been tested with CLEO yet.', 'cleo-by-regenai' ), $named );
+		}
+		if ( 'api_missing' === $state ) {
+			/* translators: %s: SEO plugin name and version. */
+			return sprintf( __( '%s has changed in a way CLEO cannot write through yet.', 'cleo-by-regenai' ), $named );
 		}
 		if ( 'seopress' === $found[0]['id'] && 'unsupported_api' === $feature['reason'] ) {
 			return __( 'SEOPress titles are switched off in SEOPress.', 'cleo-by-regenai' );
@@ -844,6 +1001,21 @@ class Cleo_Settings {
 		$key = isset( $_POST['cleo_secret_key'] )
 			? sanitize_text_field( wp_unslash( $_POST['cleo_secret_key'] ) )
 			: '';
+		// The field is never filled in with the saved key (it would sit in the
+		// page's HTML), so an empty field keeps it. Removing it is a separate,
+		// explicit tick.
+		// A value that is not a CLEO key is refused rather than saved: most
+		// likely a password manager filled the empty field with the admin's
+		// WordPress password, which would otherwise be sent to CLEO as the key.
+		$key_error = '';
+		if ( ! empty( $_POST['cleo_remove_key'] ) ) {
+			$key = '';
+		} elseif ( '' === $key ) {
+			$key = (string) $store->get( Cleo_Config::OPTION_KEY, '' );
+		} elseif ( 0 !== strpos( $key, Cleo_Config::KEY_PREFIX ) ) {
+			$key       = (string) $store->get( Cleo_Config::OPTION_KEY, '' );
+			$key_error = __( 'That is not a CLEO site key (they start with cleo_sk_), so the previous key was kept.', 'cleo-by-regenai' );
+		}
 
 		/*
 		 * Drop the cached config whenever the key changes, and especially when
@@ -866,6 +1038,8 @@ class Cleo_Settings {
 		}
 
 		$store->set( Cleo_Config::OPTION_KEY, $key );
+		// Start or stop the scheduled task now rather than on the next request.
+		Cleo_Lifecycle::sync_schedule( '' !== $key );
 
 		// Checkboxes: an unticked one is simply absent from the post.
 		$switches = array();
@@ -873,6 +1047,11 @@ class Cleo_Settings {
 			$switches[ $name ] = isset( $_POST[ $field ] ) ? 1 : 0;
 		}
 		$store->set( Cleo_Config::OPTION_SWITCHES, $switches, true );
+		// The page cache switch reaches WP Rocket's files now, not on the
+		// next page load.
+		if ( function_exists( 'cleo_cache_sync' ) ) {
+			cleo_safely( 'cleo_cache_sync' );
+		}
 
 		// llms.txt is a Spec 1 feature switch, so it lives in cleo_wp_features
 		// and only this form writes it.
@@ -880,6 +1059,8 @@ class Cleo_Settings {
 		$llms_now_on = isset( $_POST['cleo_llms_txt'] );
 		Cleo_Capabilities::write_switches( $store, array( Cleo_Llms::FEATURE => $llms_now_on ) );
 		Cleo_Llms::on_switch_change( $store, $llms_was_on, $llms_now_on );
+		// Markdown copies are built on request and store nothing, so the switch is all there is.
+		Cleo_Capabilities::write_switches( $store, array( Cleo_Markdown::FEATURE => isset( $_POST['cleo_markdown_pages'] ) ) );
 
 		$base_error = '';
 		if ( isset( $_POST['cleo_api_base'] ) ) {
@@ -899,11 +1080,16 @@ class Cleo_Settings {
 		// rather than after the circuit's cooldown.
 		$store->set( 'cleo_auth_failed', 0 );
 		$store->set( Cleo_Sender::STATE_OPTION, array() );
+		$store->delete( Cleo_Config::OPTION_ATTEMPT );
 
 		$refreshed = $config->refresh();
-		$message   = $refreshed
-			? __( 'Connected. Settings saved.', 'cleo-by-regenai' )
-			: __( 'Saved, but Cleo could not be reached. Check the key and try again.', 'cleo-by-regenai' );
+		if ( '' === $key ) {
+			$message = __( 'Saved. No site key is set, so the plugin sends nothing.', 'cleo-by-regenai' );
+		} else {
+			$message = $refreshed
+				? __( 'Connected. Settings saved.', 'cleo-by-regenai' )
+				: __( 'Saved, but Cleo could not be reached. Check the key and try again.', 'cleo-by-regenai' );
+		}
 
 		// Collect CLEO's llms.txt now rather than on the next scheduled task,
 		// so turning the switch on takes effect straight away.
@@ -912,7 +1098,65 @@ class Cleo_Settings {
 		}
 		cleo_llms_mark_rules();
 
-		return '' !== $base_error ? $message . ' ' . $base_error : $message;
+		return trim( $message . ' ' . $key_error . ' ' . $base_error );
+	}
+
+	/** The Coverage row's text for the stored coverage state. */
+	public static function coverage_text( $coverage ) {
+		$state = is_array( $coverage ) && ! empty( $coverage['coverage'] ) ? $coverage['coverage'] : 'unknown';
+		if ( 'full' === $state ) {
+			return __( 'Full: every AI crawler visit reaches CLEO.', 'cleo-by-regenai' );
+		}
+		if ( 'partial' === $state ) {
+			return __( 'Partial: your page cache serves some AI crawler visits before WordPress runs, so they cannot be counted. Figures are a lower bound.', 'cleo-by-regenai' );
+		}
+		return __( 'Not yet determined.', 'cleo-by-regenai' );
+	}
+
+	/**
+	 * Where a cache keeps its own "do not cache these user agents" setting,
+	 * for the caches where that setting also stops serving cached pages
+	 * (Cleo_Cache::SELF_EXCLUDING); '' for any other layer.
+	 */
+	public static function cache_setting_path( $layer ) {
+		switch ( $layer ) {
+			case 'litespeed':
+				return __( 'LiteSpeed Cache, Cache, Excludes, Do Not Cache User Agents', 'cleo-by-regenai' );
+			case 'w3-total-cache':
+				return __( 'Performance, Page Cache, Advanced, Rejected user agents', 'cleo-by-regenai' );
+		}
+		return '';
+	}
+
+	/**
+	 * How to reach full coverage when the cache only takes its admin's word.
+	 * Shown while coverage is partial; CLEO reads that setting and reports full
+	 * once it skips every crawler listed.
+	 */
+	private static function render_cache_help( $coverage, $config ) {
+		if ( ! is_array( $coverage ) || empty( $coverage['coverage'] ) || 'partial' !== $coverage['coverage'] ) {
+			return;
+		}
+		$layer = isset( $coverage['layer'] ) ? (string) $coverage['layer'] : '';
+		$path  = self::cache_setting_path( $layer );
+		if ( '' === $path ) {
+			return;
+		}
+		?>
+		<h2><?php esc_html_e( 'Count every AI crawler visit', 'cleo-by-regenai' ); ?></h2>
+		<p>
+			<?php
+			echo esc_html(
+				sprintf(
+					/* translators: %s: where the setting is, for example "LiteSpeed Cache, Cache, Excludes, Do Not Cache User Agents" */
+					__( 'Your cache plugin serves cached pages before WordPress runs, and only you can change that. To count every visit, add these names, one per line, under %s. CLEO checks that setting and shows full coverage once every name is there.', 'cleo-by-regenai' ),
+					$path
+				)
+			);
+			?>
+		</p>
+		<textarea id="cleo_cache_agents" rows="8" class="large-text code" readonly><?php echo esc_textarea( implode( "\n", $config->cache_bypass_agents() ) ); ?></textarea>
+		<?php
 	}
 
 	/** The tab links; the active one carries nav-tab-active. */
@@ -967,6 +1211,30 @@ class Cleo_Settings {
 		<?php
 	}
 
+	/** The Markdown copies switch and whether copies are served right now. */
+	private static function render_markdown_section() {
+		$switch_on = cleo_markdown_switch_on();
+		$status    = Cleo_Markdown::status_line( $switch_on, $switch_on ? cleo_markdown_state() : 'none' );
+		?>
+		<h2><?php esc_html_e( 'Markdown copies for AI agents', 'cleo-by-regenai' ); ?></h2>
+		<table class="form-table" role="presentation">
+			<tr>
+				<th scope="row"><?php esc_html_e( 'Markdown copies', 'cleo-by-regenai' ); ?></th>
+				<td>
+					<label for="cleo_markdown_pages">
+						<input name="cleo_markdown_pages" id="cleo_markdown_pages" type="checkbox" value="1" <?php checked( $switch_on ); ?> />
+						<?php esc_html_e( 'Serve a Markdown copy of each published post and page', 'cleo-by-regenai' ); ?>
+					</label>
+					<p class="description">
+						<?php esc_html_e( 'Gives each published post and page a copy at its own address with .md on the end (for example /about.md, or /index.md for a static front page), named in the page\'s head so AI agents can find it. Made on your site from the page content; nothing is sent anywhere. Drafts, private and password-protected pages, pages hidden from search engines, pages whose canonical points elsewhere and your posts page never get one. Neither does a page a visitor is not shown, such as one behind a coming-soon or members-only screen.', 'cleo-by-regenai' ); ?>
+					</p>
+					<p class="description"><strong><?php esc_html_e( 'Status:', 'cleo-by-regenai' ); ?></strong> <?php echo esc_html( $status ); ?></p>
+				</td>
+			</tr>
+		</table>
+		<?php
+	}
+
 	public static function render() {
 		$tab = isset( $_GET['tab'] ) ? sanitize_key( wp_unslash( $_GET['tab'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- selects a tab only.
 		if ( 'changes' === $tab ) {
@@ -981,19 +1249,7 @@ class Cleo_Settings {
 		}
 		$store    = cleo_store();
 		$config   = cleo_config();
-		$message  = self::handle_post( $store, $config );
-		if ( '' === $message ) {
-			$message = self::handle_helpers_post( $store );
-		}
-		if ( '' === $message ) {
-			$message = self::handle_site_settings_post( $store );
-		}
-		if ( '' === $message ) {
-			$message = self::handle_site_setting_off_post();
-		}
-		if ( '' === $message ) {
-			$message = self::handle_seo_hosts_post();
-		}
+		$message  = self::process_post();
 		$coverage = $store->get( 'cleo_coverage', array() );
 		$state    = $store->get( Cleo_Sender::STATE_OPTION, array() );
 		$queue    = cleo_queue();
@@ -1019,12 +1275,22 @@ class Cleo_Settings {
 							<label for="cleo_secret_key"><?php esc_html_e( 'Site key', 'cleo-by-regenai' ); ?></label>
 						</th>
 						<td>
+							<?php // The saved key is never printed into the page; an empty field keeps it. ?>
 							<input name="cleo_secret_key" id="cleo_secret_key" type="password"
-								class="regular-text" autocomplete="off"
-								value="<?php echo esc_attr( $config->secret_key() ); ?>" />
+								class="regular-text" autocomplete="new-password" value=""
+								data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"
+								placeholder="<?php echo $config->is_ready() ? esc_attr__( 'Saved. Paste a new key to replace it.', 'cleo-by-regenai' ) : ''; ?>" />
 							<p class="description">
 								<?php esc_html_e( 'Copy this from your Cleo dashboard. It is the only thing you need to enter.', 'cleo-by-regenai' ); ?>
 							</p>
+							<?php if ( $config->is_ready() ) : ?>
+								<p>
+									<label for="cleo_remove_key">
+										<input name="cleo_remove_key" id="cleo_remove_key" type="checkbox" value="1" />
+										<?php esc_html_e( 'Remove the key. The plugin stops sending anything and stops its scheduled task.', 'cleo-by-regenai' ); ?>
+									</label>
+								</p>
+							<?php endif; ?>
 						</td>
 					</tr>
 					<tr>
@@ -1074,7 +1340,23 @@ class Cleo_Settings {
 					?>
 				</table>
 
+				<h2><?php esc_html_e( 'AI crawlers and your page cache', 'cleo-by-regenai' ); ?></h2>
+				<table class="form-table" role="presentation">
+					<?php
+					self::render_switch(
+						'cleo_cache_bypass',
+						__( 'Page cache', 'cleo-by-regenai' ),
+						__( 'Let AI crawlers skip WP Rocket\'s cache so their visits are counted', 'cleo-by-regenai' ),
+						__( 'On by default. A visit that names an AI crawler is rendered by WordPress instead of served from the cache, and anyone can send those names. If such requests load your server, turn this off: CLEO then cannot count AI crawler visits to cached pages, and coverage shows partial.', 'cleo-by-regenai' ),
+						$config->cache_bypass_on(),
+						null
+					);
+					?>
+				</table>
+
 				<?php self::render_llms_section( $store ); ?>
+
+				<?php self::render_markdown_section(); ?>
 
 				<?php submit_button( __( 'Save and connect', 'cleo-by-regenai' ), 'primary', 'cleo_submit' ); ?>
 			</form>
@@ -1107,36 +1389,28 @@ class Cleo_Settings {
 						<td>
 							<?php
 							$layer = ! empty( $coverage['layer'] ) ? $coverage['layer'] : __( 'none', 'cleo-by-regenai' );
+							if ( ! empty( $coverage['layer'] ) && isset( $coverage['page_cache'] ) && false === $coverage['page_cache'] ) {
+								/* translators: %s: the cache plugin's short name, for example "litespeed" */
+								$layer = sprintf( __( '%s (page caching is off)', 'cleo-by-regenai' ), $layer );
+							}
 							echo esc_html( $layer );
 							?>
 						</td>
 					</tr>
 					<tr>
 						<td><?php esc_html_e( 'Coverage', 'cleo-by-regenai' ); ?></td>
-						<td>
-							<?php
-							$state_value = ! empty( $coverage['coverage'] ) ? $coverage['coverage'] : 'unknown';
-							if ( 'full' === $state_value ) {
-								esc_html_e( 'Full — every crawler visit reaches Cleo.', 'cleo-by-regenai' );
-							} elseif ( 'partial' === $state_value ) {
-								esc_html_e(
-									'Partial — your host serves cached pages before WordPress runs, so some crawler visits cannot be counted. Figures are a lower bound.',
-									'cleo-by-regenai'
-								);
-							} else {
-								esc_html_e( 'Not yet determined.', 'cleo-by-regenai' );
-							}
-							?>
-						</td>
+						<td><?php echo esc_html( self::coverage_text( $coverage ) ); ?></td>
 					</tr>
 				</tbody>
 			</table>
+
+			<?php self::render_cache_help( $coverage, $config ); ?>
 
 			<h2><?php esc_html_e( 'Notes', 'cleo-by-regenai' ); ?></h2>
 			<p>
 				<?php
 				esc_html_e(
-					'Cleo asks your caching plugin not to serve AI crawlers from cache, so their visits reach WordPress and can be counted. This means your server renders those pages instead of serving a cached file. AI crawler traffic is small next to search engines, so the extra load is usually negligible.',
+					'With WP Rocket, CLEO asks it to skip its cache for AI crawlers, so their visits reach WordPress and can be counted. Your server then renders those pages instead of serving a cached file. AI crawler traffic is small next to search engines, so the extra load is usually negligible. Deactivating CLEO takes the exclusion out again.',
 					'cleo-by-regenai'
 				);
 				?>

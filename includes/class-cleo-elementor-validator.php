@@ -32,7 +32,7 @@ class Cleo_Elementor_Validator {
 	const WIDGET_KEYS = array(
 		'heading'     => array( 'title', 'header_size', 'link' ),
 		'text-editor' => array( 'editor' ),
-		'image'       => array( 'image', 'caption', 'link' ),
+		'image'       => array( 'image', 'caption', 'link', 'caption_source', 'link_to' ),
 		'button'      => array( 'text', 'link' ),
 		'html'        => array( 'html' ),
 		'icon-list'   => array( 'icon_list' ),
@@ -41,9 +41,26 @@ class Cleo_Elementor_Validator {
 	/**
 	 * Settings any of those widgets may change: the id and classes, and the
 	 * typed keys the page editor writes (wp_page_editor_service.py's
-	 * _BARE_VALUE_SUFFIXES: font size, align, font colour, margins).
+	 * _BARE_VALUE_SUFFIXES: font size, align, margins). A font colour goes
+	 * into the printed text as an inline style: a bare `color` key is stored
+	 * but no core widget prints it, so it may only be removed.
 	 */
-	const COMMON_KEYS = array( '_element_id', '_css_classes', 'typography_typography', 'typography_font_size', 'align', '_margin', 'color' );
+	const COMMON_KEYS = array( '_element_id', '_css_classes', 'typography_typography', 'typography_font_size', 'align', '_margin' );
+
+	/** Keys a change may remove: stray values no widget prints. */
+	const REMOVABLE_KEYS = array( 'color' );
+
+	/**
+	 * Image settings Elementor prints only when a switch beside them says so:
+	 * setting => [switch, the value that prints it].
+	 */
+	const IMAGE_SWITCHES = array(
+		'caption' => array( 'caption_source', 'custom' ),
+		'link'    => array( 'link_to', 'custom' ),
+	);
+
+	const CAPTION_SOURCES = array( 'none', 'attachment', 'custom' );
+	const LINK_TOS        = array( 'none', 'file', 'custom' );
 
 	/** The settings a new layout node may carry and a changed one may change: the GEO injectors' templates. */
 	const LAYOUT_KEYS = array( 'structure', '_column_size', '_inline_size', 'content_width', 'flex_direction', '_element_id', '_css_classes' );
@@ -458,6 +475,9 @@ class Cleo_Elementor_Validator {
 			if ( $was && $is && $before[ $key ] === $after[ $key ] ) {
 				continue;
 			}
+			if ( ! $is && in_array( $key, self::REMOVABLE_KEYS, true ) ) {
+				continue;
+			}
 			if ( ! $is || ! in_array( $key, $allowed, true ) ) {
 				return self::refuse( 'cleo_unsupported', $id, 'change' );
 			}
@@ -472,6 +492,15 @@ class Cleo_Elementor_Validator {
 			}
 			if ( ! self::value_ok( $key, $after[ $key ], $was ? $before[ $key ] : null, $env ) ) {
 				return self::refuse( 'cleo_unsupported', $id, 'change' );
+			}
+		}
+		if ( 'widget' === $node['elType'] && 'image' === $node['widgetType'] ) {
+			foreach ( self::IMAGE_SWITCHES as $key => $switch ) {
+				$changed = array_key_exists( $key, $after ) && ( ! array_key_exists( $key, $before ) || $before[ $key ] !== $after[ $key ] );
+				if ( $changed && ( ! isset( $after[ $switch[0] ] ) || $switch[1] !== $after[ $switch[0] ] ) ) {
+					// Saved, but Elementor would never print it: refuse rather than report "saved".
+					return self::refuse( 'cleo_unsupported', $id, 'not_rendered' );
+				}
 			}
 		}
 		return null;
@@ -515,8 +544,10 @@ class Cleo_Elementor_Validator {
 				return in_array( $value, self::ALIGNS, true );
 			case '_margin':
 				return self::margin_ok( $value );
-			case 'color':
-				return is_string( $value ) && 1 === preg_match( '/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/D', $value );
+			case 'caption_source':
+				return in_array( $value, self::CAPTION_SOURCES, true );
+			case 'link_to':
+				return in_array( $value, self::LINK_TOS, true );
 			case 'structure':
 				return is_string( $value ) && 1 === preg_match( '/^[0-9]{2}$/D', $value );
 			case '_column_size':

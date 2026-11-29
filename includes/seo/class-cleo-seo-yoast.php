@@ -17,9 +17,25 @@ defined( 'ABSPATH' ) || exit;
 
 class Cleo_SEO_Yoast implements Cleo_SEO_Adapter {
 
-	/** First tested release, and the first release NOT tested (exclusive). */
-	const TESTED_MIN = '28.8';
-	const TESTED_MAX = '29.0';
+	/**
+	 * The oldest release run through the integration harness. No ceiling:
+	 * Yoast's first number is a release counter, not a major version, so
+	 * the API check and the server's refusals guard new releases instead.
+	 */
+	const MIN_VERSION   = '28.8';
+	const BELOW_VERSION = null;
+
+	/**
+	 * What posts and the home page call (Cleo_Vendor_Gate::missing). Terms
+	 * need more, checked by has_term_watcher(), and are unsupported without it.
+	 */
+	const API = array(
+		'WPSEO_Meta::get_value',
+		'WPSEO_Meta::set_value',
+		'WPSEO_Meta::delete',
+		'WPSEO_Options::get',
+		'WPSEO_Options::set',
+	);
 
 	const POST_KEYS = array(
 		'title'       => 'title',
@@ -37,9 +53,12 @@ class Cleo_SEO_Yoast implements Cleo_SEO_Adapter {
 	);
 
 	public static function supported_version( ?string $version ): bool {
-		return null !== $version
-			&& version_compare( $version, self::TESTED_MIN, '>=' )
-			&& version_compare( $version, self::TESTED_MAX, '<' );
+		return Cleo_Vendor_Gate::in_bounds( $version, self::MIN_VERSION, self::BELOW_VERSION );
+	}
+
+	/** The names in API this install does not define. */
+	public static function api_missing(): array {
+		return Cleo_Vendor_Gate::missing( self::API );
 	}
 
 	public function id(): string {
@@ -140,9 +159,14 @@ class Cleo_SEO_Yoast implements Cleo_SEO_Adapter {
 
 	/** Terms are written through a watcher that rebuilds their indexable; without it they are unsupported. */
 	protected function has_term_watcher(): bool {
-		return function_exists( 'YoastSEO' )
-			&& class_exists( '\Yoast\WP\SEO\Integrations\Watchers\Indexable_Term_Watcher' )
-			&& class_exists( 'WPSEO_Taxonomy_Meta' );
+		return array() === Cleo_Vendor_Gate::missing(
+			array(
+				'YoastSEO()',
+				'\Yoast\WP\SEO\Integrations\Watchers\Indexable_Term_Watcher::build_indexable',
+				'WPSEO_Taxonomy_Meta::get_term_meta',
+				'WPSEO_Taxonomy_Meta::set_values',
+			)
+		);
 	}
 
 	private function read_one( array $target, string $field ): string {

@@ -29,9 +29,21 @@ defined( 'ABSPATH' ) || exit;
 class Cleo_Config {
 
 	const OPTION_KEY     = 'cleo_secret_key';
+
+	/** Every CLEO site key starts with this (site_integration_key_service.py). */
+	const KEY_PREFIX = 'cleo_sk_';
 	const OPTION_BASE    = 'cleo_api_base';
 	const OPTION_CONFIG  = 'cleo_config';
 	const OPTION_FETCHED = 'cleo_config_fetched_at';
+
+	// The last settings check, successful or not: array( 'at' => unix time,
+	// 'failures' => consecutive failed checks ). Written on every attempt, so a
+	// failing site waits before it asks again instead of asking every minute.
+	const OPTION_ATTEMPT = 'cleo_config_attempt';
+
+	// The wait after the first failed check. Each further failure doubles it,
+	// up to the normal check-in interval.
+	const RETRY_FIRST = 300;
 
 	// The site admin's switches, one array of 1/0 keyed visitor_tag,
 	// form_capture and leadpipe. One option, autoloaded once saved, because the
@@ -90,6 +102,51 @@ class Cleo_Config {
 			'txt'  => $llms['txt'],
 			'full' => isset( $llms['full'] ) ? $llms['full'] : null,
 		) : false;
+	}
+
+	/**
+	 * Vendor versions CLEO asks this site to refuse, as id => list of
+	 * [from, below|null] (Cleo_Vendor_Gate). Missing or malformed means none.
+	 */
+	public function refused_versions(): array {
+		$config = $this->cached();
+		return isset( $config['refused_versions'] ) ? self::parse_refusals( $config['refused_versions'] ) : array();
+	}
+
+	/**
+	 * Keep only well-formed entries: `{id: [{from, below?}]}` with lower_snake
+	 * ids and dotted numeric versions, `below` above `from` when given. A
+	 * dropped entry refuses nothing, and nothing here can allow what the
+	 * plugin's own checks refuse.
+	 *
+	 * @param mixed $raw The `refused_versions` field of the polled config.
+	 */
+	public static function parse_refusals( $raw ): array {
+		if ( ! is_array( $raw ) ) {
+			return array();
+		}
+		$out = array();
+		foreach ( array_slice( $raw, 0, 32, true ) as $id => $ranges ) {
+			if ( ! is_string( $id ) || ! preg_match( '/^[a-z][a-z0-9_]{0,39}$/', $id ) || ! is_array( $ranges ) ) {
+				continue;
+			}
+			foreach ( array_slice( array_values( $ranges ), 0, 50 ) as $range ) {
+				$from  = is_array( $range ) && isset( $range['from'] ) ? $range['from'] : null;
+				$below = is_array( $range ) && isset( $range['below'] ) ? $range['below'] : null;
+				if ( ! self::is_version( $from ) || ( null !== $below && ! self::is_version( $below ) ) ) {
+					continue;
+				}
+				if ( null !== $below && version_compare( $below, $from, '<=' ) ) {
+					continue;
+				}
+				$out[ $id ][] = array( $from, $below );
+			}
+		}
+		return $out;
+	}
+
+	private static function is_version( $value ): bool {
+		return is_string( $value ) && strlen( $value ) <= 32 && (bool) preg_match( '/^[0-9]+(\.[0-9]+){0,4}$/', $value );
 	}
 
 	/**
@@ -202,12 +259,30 @@ class Cleo_Config {
 		return $paths;
 	}
 
+	/**
+	 * Whether caches are asked to let AI crawlers through: CLEO's per-site
+	 * switch AND the site admin's own (cache_bypass_on()). Either one off is off.
+	 */
 	public function cache_exclusion_enabled() {
+		if ( ! $this->cache_bypass_on() ) {
+			return false;
+		}
 		$config = $this->cached();
 		if ( ! isset( $config['bot_tracking']['cache_exclusion'] ) ) {
 			return true;
 		}
 		return (bool) $config['bot_tracking']['cache_exclusion'];
+	}
+
+	/**
+	 * The AI crawlers caches are asked to skip: CLEO's list when it sent a
+	 * usable one (Cleo_Cache::parse_agents), otherwise the built-in list.
+	 */
+	public function cache_bypass_agents() {
+		$config = $this->cached();
+		$raw    = isset( $config['bot_tracking']['cache_bypass_agents'] ) ? $config['bot_tracking']['cache_bypass_agents'] : null;
+		$agents = Cleo_Cache::parse_agents( $raw );
+		return empty( $agents ) ? Cleo_Cache::builtin_user_agents() : $agents;
 	}
 
 	public function snippet() {
@@ -321,6 +396,15 @@ class Cleo_Config {
 		return $this->local_switch( 'form_capture', 1 );
 	}
 
+	/**
+	 * Let AI crawlers skip WP Rocket's cache. On unless the admin turned it
+	 * off: anyone can send a crawler's name, so a site under load can stop
+	 * those requests reaching WordPress at the cost of counting them.
+	 */
+	public function cache_bypass_on() {
+		return $this->local_switch( 'cache_bypass', 1 );
+	}
+
 	/** Let the tag load Leadpipe. OFF until the admin turns it on. */
 	public function leadpipe_on() {
 		return $this->local_switch( 'leadpipe', 0 );
@@ -432,9 +516,59 @@ class Cleo_Config {
 		return (int) $this->store->get( self::OPTION_FETCHED, 0 );
 	}
 
+	/** The last check-in attempt: array( 'at' => int, 'failures' => int ). */
+	public function last_attempt() {
+		$attempt = $this->store->get( self::OPTION_ATTEMPT, array() );
+		return array(
+			'at'       => is_array( $attempt ) && isset( $attempt['at'] ) ? (int) $attempt['at'] : 0,
+			'failures' => is_array( $attempt ) && isset( $attempt['failures'] ) ? max( 0, (int) $attempt['failures'] ) : 0,
+		);
+	}
+
+	/**
+	 * How long to wait after $failures failed check-ins in a row: 5 minutes,
+	 * then doubling, never longer than the normal interval. A revoked key
+	 * settles at one check a day instead of 1,440.
+	 */
+	public function retry_after( $failures ) {
+		$doublings = min( 20, max( 0, (int) $failures - 1 ) );
+		return (int) min( $this->poll_after(), self::RETRY_FIRST * ( 2 ** $doublings ) );
+	}
+
+	/**
+	 * Is a check-in due? Measured from the last success while the last check
+	 * worked, and from the last attempt with a growing wait after a failure.
+	 */
 	public function is_stale( $now = null ) {
-		$now = null === $now ? time() : (int) $now;
+		$now     = null === $now ? time() : (int) $now;
+		$attempt = $this->last_attempt();
+		if ( $attempt['failures'] > 0 ) {
+			// A clock set backwards must not postpone the next check for ever.
+			return $now < $attempt['at'] || ( $now - $attempt['at'] ) >= $this->retry_after( $attempt['failures'] );
+		}
 		return ( $now - $this->fetched_at() ) >= $this->poll_after();
+	}
+
+	/**
+	 * The key was rejected, by a check-in or by a send. Stop capture, since
+	 * every row captured now could only be rejected too, and make a check-in
+	 * due on the backoff schedule so a key that works again is noticed. The
+	 * next successful check-in turns capture back on.
+	 */
+	public function key_rejected( $now = null ) {
+		$now = null === $now ? time() : (int) $now;
+		$this->store->set( 'cleo_auth_failed', 1 );
+		$this->force_disable();
+		$attempt = $this->last_attempt();
+		if ( 0 === $attempt['failures'] ) {
+			$this->store->set(
+				self::OPTION_ATTEMPT,
+				array(
+					'at'       => $now,
+					'failures' => 1,
+				)
+			);
+		}
 	}
 
 	/**
@@ -474,7 +608,8 @@ class Cleo_Config {
 	}
 
 	/**
-	 * Poll the server. Returns true only if fresh config was stored.
+	 * Poll the server. Returns true only if fresh config was stored. Every
+	 * attempt is recorded, so is_stale() backs off after a failure.
 	 */
 	public function refresh( $now = null ) {
 		$now = null === $now ? time() : (int) $now;
@@ -483,6 +618,21 @@ class Cleo_Config {
 			return false;
 		}
 
+		// Read before fetching: a 401 inside fetch() records an attempt of its
+		// own through key_rejected(), and this one replaces it.
+		$attempt = $this->last_attempt();
+		$ok      = $this->fetch( $now );
+		$this->store->set(
+			self::OPTION_ATTEMPT,
+			array(
+				'at'       => $now,
+				'failures' => $ok ? 0 : $attempt['failures'] + 1,
+			)
+		);
+		return $ok;
+	}
+
+	private function fetch( $now ) {
 		try {
 			$response = call_user_func(
 				$this->http,
@@ -505,7 +655,8 @@ class Cleo_Config {
 
 			$code = (int) wp_remote_retrieve_response_code( $response );
 			if ( 401 === $code ) {
-				$this->store->set( 'cleo_auth_failed', 1 );
+				// refresh() records this attempt as a failure right after.
+				$this->key_rejected( $now );
 				return false;
 			}
 			if ( 200 !== $code ) {
