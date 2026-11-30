@@ -4,7 +4,7 @@ Tags: ai, analytics, crawlers, chatgpt, seo
 Requires at least: 6.0
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.7.3
+Stable tag: 1.7.4
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -534,6 +534,10 @@ No. The Application Password belongs to WordPress, which keeps it after the
 plugin is deactivated or deleted. Revoke it under **Users → Profile →
 Application Passwords**.
 
+= Where do I see what is wrong with CLEO on my site? =
+
+In Tools → Site Health. Every CLEO check carries a CLEO label and says what to do. The checks read what the plugin already knows and send nothing anywhere. When you ask for help, open the Info tab, select "Copy site info to clipboard" and send that: the CLEO section shows the plugin version, connection, page cache and the plugins CLEO found, never your site key.
+
 = Do I need a Cleo account? =
 
 Yes. The plugin reports to the Cleo service and does nothing without a site key
@@ -596,6 +600,10 @@ Application Passwords**.
    indexing and training.
 
 == Changelog ==
+
+= 1.7.4 =
+* Tools → Site Health now reports CLEO's problems, each with what to do: a missing or rejected site key, a site that cannot reach CLEO, a page cache that hides AI crawler visits, a robots.txt that blocks ChatGPT, Claude, Perplexity or Gemini's crawlers, Application Passwords switched off (naming Wordfence, Kadence Security or Hostinger Tools when one of them did it), and another plugin or file answering /llms.txt.
+* Site Health's Info tab has a CLEO section to copy when you ask for help: plugin version, connection, page cache and coverage, the SEO and cache plugins CLEO found, llms.txt and Application Passwords. It never includes your site key.
 
 = 1.7.3 =
 * Coverage is now reported honestly. With LiteSpeed Cache, W3 Total Cache or WP Super Cache, cached pages are served before WordPress runs and those AI crawler visits could not be counted, yet coverage said full. It now says partial. For LiteSpeed Cache and W3 Total Cache, Settings → Cleo shows the crawler names and where to add them, and coverage turns full once they are all there. A cache plugin whose page caching is switched off no longer counts as partial.
@@ -697,6 +705,9 @@ Application Passwords**.
 * Visitor tag installation with automatic custom-domain support.
 
 == Upgrade Notice ==
+
+= 1.7.4 =
+CLEO now reports its own problems in Tools → Site Health. Nothing is turned on by updating, and no new requests are made.
 
 = 1.7.3 =
 Coverage now says partial when your page cache hides AI crawler visits, and Settings → Cleo shows how to fix it. WP Rocket sites count crawler visits to cached pages again.

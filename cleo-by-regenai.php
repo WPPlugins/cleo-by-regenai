@@ -4,7 +4,7 @@
  * Description:  Installs the Cleo visitor tag and reports AI crawler activity
  *               (ChatGPT, Claude, Perplexity, Gemini) back to your Cleo GEO
  *               dashboard. One key, no code changes.
- * Version:      1.7.3
+ * Version:      1.7.4
  * Requires at least: 6.0
  * Requires PHP: 7.4
  * Author:       Regenerative AI
@@ -56,7 +56,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'CLEO_WP_VERSION', '1.7.3' );
+define( 'CLEO_WP_VERSION', '1.7.4' );
 // CLEO's Application Password identifier. Core stores it with each password a
 // CLEO user approves, which is how the Connection panel finds them.
 define( 'CLEO_APP_ID', '9bd4fcea-b9f8-54f3-bf49-7f76be31d2cb' );
@@ -117,6 +117,7 @@ require_once CLEO_WP_DIR . 'includes/class-cleo-llms.php';
 require_once CLEO_WP_DIR . 'includes/class-cleo-html-to-markdown.php';
 require_once CLEO_WP_DIR . 'includes/class-cleo-markdown.php';
 require_once CLEO_WP_DIR . 'includes/class-cleo-settings.php';
+require_once CLEO_WP_DIR . 'includes/class-cleo-site-health.php';
 
 /**
  * Run a callback, swallowing anything it throws.
@@ -1230,6 +1231,17 @@ if ( ! is_admin() ) {
 		}
 	);
 }
+
+// ---------------------------------------------------------------------------
+// Site Health (Tools → Site Health). Registered everywhere, because WordPress
+// also runs the checks from its weekly scheduled task.
+// ---------------------------------------------------------------------------
+
+cleo_safely(
+	function () {
+		Cleo_Site_Health::register();
+	}
+);
 
 // ---------------------------------------------------------------------------
 // Admin

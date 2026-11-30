@@ -154,8 +154,8 @@ class Cleo_Settings {
 		<?php
 	}
 
-	/** Plain words for the security plugin whose setting is switching Application Passwords off. */
-	private static function security_hint( $plugin ) {
+	/** Plain words for the security plugin whose setting is switching Application Passwords off. Site Health shows it too. */
+	public static function security_hint( $plugin ) {
 		switch ( $plugin ) {
 			case 'wordfence':
 				return __( 'Wordfence is active. Its option "Disable WordPress application passwords" (Wordfence → All Options → Brute Force Protection) turns Application Passwords off, and it is on by default on new installs. Untick it to allow a CLEO connection.', 'cleo-by-regenai' );
@@ -167,8 +167,8 @@ class Cleo_Settings {
 		return '';
 	}
 
-	/** Plain words for a Cleo_Connection::blockers() code. */
-	private static function blocker_text( $code ) {
+	/** Plain words for a Cleo_Connection::blockers() code. Site Health shows it too. */
+	public static function blocker_text( $code ) {
 		switch ( $code ) {
 			case 'not_supported':
 				return __( 'WordPress turns Application Passwords off on sites without HTTPS.', 'cleo-by-regenai' );
@@ -677,8 +677,8 @@ class Cleo_Settings {
 		);
 	}
 
-	/** An owner id's product name. */
-	private static function owner_name( string $id ): string {
+	/** An owner id's product name. Site Health shows it too. */
+	public static function owner_name( string $id ): string {
 		$names = array(
 			'yoast'             => 'Yoast SEO',
 			'rank_math'         => 'Rank Math',
