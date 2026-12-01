@@ -4,7 +4,7 @@
  * Description:  Installs the Cleo visitor tag and reports AI crawler activity
  *               (ChatGPT, Claude, Perplexity, Gemini) back to your Cleo GEO
  *               dashboard. One key, no code changes.
- * Version:      1.7.4
+ * Version:      1.8.0
  * Requires at least: 6.0
  * Requires PHP: 7.4
  * Author:       Regenerative AI
@@ -56,7 +56,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'CLEO_WP_VERSION', '1.7.4' );
+define( 'CLEO_WP_VERSION', '1.8.0' );
 // CLEO's Application Password identifier. Core stores it with each password a
 // CLEO user approves, which is how the Connection panel finds them.
 define( 'CLEO_APP_ID', '9bd4fcea-b9f8-54f3-bf49-7f76be31d2cb' );
@@ -118,6 +118,7 @@ require_once CLEO_WP_DIR . 'includes/class-cleo-html-to-markdown.php';
 require_once CLEO_WP_DIR . 'includes/class-cleo-markdown.php';
 require_once CLEO_WP_DIR . 'includes/class-cleo-settings.php';
 require_once CLEO_WP_DIR . 'includes/class-cleo-site-health.php';
+require_once CLEO_WP_DIR . 'includes/class-cleo-abilities.php';
 
 /**
  * Run a callback, swallowing anything it throws.
@@ -1278,5 +1279,26 @@ add_action(
 				Cleo_Settings::maybe_render_auth_notice( cleo_store() );
 			}
 		);
+	}
+);
+
+// ---------------------------------------------------------------------------
+// Read-only abilities for AI agents on the site (WordPress 6.9+, CLEO-966)
+// ---------------------------------------------------------------------------
+
+// The hooks only fire where the Abilities API exists (core 6.9+, or its feature
+// plugin), and the class checks for the functions again before calling them,
+// so older WordPress registers nothing. Not gated on function_exists() here: a
+// feature plugin loaded after this one would define it too late to be seen.
+add_action(
+	'wp_abilities_api_categories_init',
+	function () {
+		cleo_safely( array( 'Cleo_Abilities', 'register_category' ) );
+	}
+);
+add_action(
+	'wp_abilities_api_init',
+	function () {
+		cleo_safely( array( 'Cleo_Abilities', 'register' ) );
 	}
 );

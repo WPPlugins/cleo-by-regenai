@@ -105,6 +105,29 @@ class Cleo_Config {
 	}
 
 	/**
+	 * CLEO's numbers for this site, for the read-only abilities (CLEO-966):
+	 * array( 'through' => 'Y-m-d', 'crawlers' => array( '7d' => ..., '28d' => ... ),
+	 * 'ai_search' => array|null ). Delivered with the settings check, so reading
+	 * them costs no request. Null when never received or malformed.
+	 */
+	public function insights(): ?array {
+		$config = $this->cached();
+		$raw    = isset( $config['insights'] ) ? $config['insights'] : null;
+		if ( ! is_array( $raw )
+			|| ! isset( $raw['through'] ) || ! is_string( $raw['through'] )
+			|| ! preg_match( '/^\d{4}-\d{2}-\d{2}$/', $raw['through'] )
+			|| ! isset( $raw['crawlers'] ) || ! is_array( $raw['crawlers'] )
+		) {
+			return null;
+		}
+		return array(
+			'through'   => $raw['through'],
+			'crawlers'  => $raw['crawlers'],
+			'ai_search' => isset( $raw['ai_search'] ) && is_array( $raw['ai_search'] ) ? $raw['ai_search'] : null,
+		);
+	}
+
+	/**
 	 * Vendor versions CLEO asks this site to refuse, as id => list of
 	 * [from, below|null] (Cleo_Vendor_Gate). Missing or malformed means none.
 	 */
@@ -666,6 +689,13 @@ class Cleo_Config {
 			$body = json_decode( (string) wp_remote_retrieve_body( $response ), true );
 			if ( ! is_array( $body ) ) {
 				return false;
+			}
+
+			// The collector leaves `insights` out when it could not read them
+			// (CLEO-966): keep the copy we had rather than lose it for a day.
+			$previous = $this->cached();
+			if ( ! array_key_exists( 'insights', $body ) && isset( $previous['insights'] ) ) {
+				$body['insights'] = $previous['insights'];
 			}
 
 			$this->store->set( self::OPTION_CONFIG, $body );

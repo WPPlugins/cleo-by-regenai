@@ -4,7 +4,7 @@ Tags: ai, analytics, crawlers, chatgpt, seo
 Requires at least: 6.0
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.7.4
+Stable tag: 1.8.0
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -358,9 +358,12 @@ external requests at all and runs no scheduled task. Removing the key (tick
    serving, whether something else on your site serves llms.txt (a real file,
    a subfolder install, or Yoast SEO, Rank Math, All in One SEO, Website
    LLMs.txt or another plugin, named by a short code), and the plugin version.
-   This returns your settings, your visitor tag and the fingerprints and sizes
+   This returns your settings, your visitor tag, the fingerprints and sizes
    of the llms.txt files you published in CLEO, the names of the AI crawlers
-   your page cache should let through, and is how Cleo can pause
+   your page cache should let through, and a short summary of your site's AI
+   crawler visits over the last 7 and 28 days and its AI Search score (see
+   **Can an AI assistant on my site read my CLEO numbers?**). It is how Cleo
+   can pause
    crawler reporting without an update, for example during an incident. That
    pause stops crawler reporting only. The visitor tag keeps loading until you
    switch it off under **Settings → Cleo**. It can also name versions of
@@ -543,6 +546,19 @@ In Tools → Site Health. Every CLEO check carries a CLEO label and says what to
 Yes. The plugin reports to the Cleo service and does nothing without a site key
 from your Cleo dashboard.
 
+= Can an AI assistant on my site read my CLEO numbers? =
+
+Yes, on WordPress 6.9 and later. The plugin registers three read-only
+abilities that AI agents on your site can use, for example through the
+WordPress MCP Adapter or the assistants built into Elementor, Rank Math and
+SEOPress: CLEO's status on this site, AI crawler visits for the last 7 and 28
+days, and the AI Search score. Only administrators can use them, and none of
+them changes anything on your site.
+
+They answer from the copy the plugin already keeps from its regular check with
+Cleo, so asking costs no extra request and no AI usage. The numbers are usually
+one to three days behind, and each answer says which day they are for.
+
 = Will it slow my site down? =
 
 It should not. No network request is made while a visitor is waiting. Each visit
@@ -600,6 +616,9 @@ Application Passwords**.
    indexing and training.
 
 == Changelog ==
+
+= 1.8.0 =
+* On WordPress 6.9 and later, AI agents on your site can read CLEO's status on this site, your AI crawler visits for the last 7 and 28 days, and your AI Search score. Administrators only, read-only, and answered from the plugin's regular check with Cleo, so asking makes no extra request.
 
 = 1.7.4 =
 * Tools → Site Health now reports CLEO's problems, each with what to do: a missing or rejected site key, a site that cannot reach CLEO, a page cache that hides AI crawler visits, a robots.txt that blocks ChatGPT, Claude, Perplexity or Gemini's crawlers, Application Passwords switched off (naming Wordfence, Kadence Security or Hostinger Tools when one of them did it), and another plugin or file answering /llms.txt.
@@ -705,6 +724,9 @@ Application Passwords**.
 * Visitor tag installation with automatic custom-domain support.
 
 == Upgrade Notice ==
+
+= 1.8.0 =
+AI agents on WordPress 6.9 and later can read CLEO's status, crawler visits and AI Search score. Read-only and administrators only. Nothing is turned on that changes your site.
 
 = 1.7.4 =
 CLEO now reports its own problems in Tools → Site Health. Nothing is turned on by updating, and no new requests are made.
